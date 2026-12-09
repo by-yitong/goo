@@ -36,7 +36,7 @@ var 私有 int
 
 func TestFormatPublicType(t *testing.T) {
 	source := `package lib
-pub type 工具 struct{ 名字 string }
+pub type 工具 struct{ pub 名字 string; 内部值 int }
 pub type (
 	助手 struct{ 值 int }
 	帮手 struct{}
@@ -47,10 +47,13 @@ type 内部 struct{}
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, piece := range []string{"pub type 工具 struct", "pub type (", "助手 struct", "帮手", "type 内部 struct"} {
+	for _, piece := range []string{"pub type 工具 struct", "pub 名字 string", "内部值", "pub type (", "助手 struct", "帮手", "type 内部 struct"} {
 		if !strings.Contains(out, piece) {
 			t.Errorf("missing %s\n%s", piece, out)
 		}
+	}
+	if strings.Contains(out, "pub 内部值") {
+		t.Errorf("unmarked field got pub:\n%s", out)
 	}
 	again, err := Format(out)
 	if err != nil || again != out {

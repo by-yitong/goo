@@ -14,12 +14,13 @@ type Catch struct {
 	Body *ast.BlockStmt
 }
 type Extensions struct {
-	Catch       map[*ast.ParenExpr]Catch
-	Yield       map[*ast.ReturnStmt]bool
-	Public      map[*ast.FuncDecl]token.Pos
-	PublicTypes map[*ast.TypeSpec]token.Pos
-	PublicVars  map[*ast.ValueSpec]token.Pos
-	Try         map[*ast.ParenExpr]token.Pos
+	Catch        map[*ast.ParenExpr]Catch
+	Yield        map[*ast.ReturnStmt]bool
+	Public       map[*ast.FuncDecl]token.Pos
+	PublicTypes  map[*ast.TypeSpec]token.Pos
+	PublicVars   map[*ast.ValueSpec]token.Pos
+	PublicFields map[*ast.Field]token.Pos
+	Try          map[*ast.ParenExpr]token.Pos
 	Named    map[*ast.Field]ast.Expr
 	Groups   []Group
 	Lambdas  []*ast.FuncLit
@@ -29,7 +30,7 @@ type Extensions struct {
 type Group struct{ Open, Close token.Pos }
 
 func newExtensions() *Extensions {
-	return &Extensions{Catch: map[*ast.ParenExpr]Catch{}, Yield: map[*ast.ReturnStmt]bool{}, Public: map[*ast.FuncDecl]token.Pos{}, PublicTypes: map[*ast.TypeSpec]token.Pos{}, PublicVars: map[*ast.ValueSpec]token.Pos{}, Try: map[*ast.ParenExpr]token.Pos{}, Named: map[*ast.Field]ast.Expr{}, Trailing: map[*ast.CallExpr]*ast.FuncLit{}, JSON: map[*ast.CompositeLit]bool{}}
+	return &Extensions{Catch: map[*ast.ParenExpr]Catch{}, Yield: map[*ast.ReturnStmt]bool{}, Public: map[*ast.FuncDecl]token.Pos{}, PublicTypes: map[*ast.TypeSpec]token.Pos{}, PublicVars: map[*ast.ValueSpec]token.Pos{}, PublicFields: map[*ast.Field]token.Pos{}, Try: map[*ast.ParenExpr]token.Pos{}, Named: map[*ast.Field]ast.Expr{}, Trailing: map[*ast.CallExpr]*ast.FuncLit{}, JSON: map[*ast.CompositeLit]bool{}}
 }
 func Parse(fset *token.FileSet, name string, src []byte) (file *ast.File, ext *Extensions, err error) {
 	p := &parser{ext: newExtensions()}

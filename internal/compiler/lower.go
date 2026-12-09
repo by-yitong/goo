@@ -31,17 +31,6 @@ func (f *File) Lower() {
 			case *ast.TypeSpec:
 				if _, pub := f.Ext.PublicTypes[spec]; pub {
 					spec.Name.Name = ExportName(spec.Name.Name)
-					// A public type exports all of its fields, so they are
-					// addressable from other packages. There is no
-					// per-field marker; a field that must stay private has
-					// no syntax yet.
-					if st, ok := spec.Type.(*ast.StructType); ok {
-						for _, field := range st.Fields.List {
-							for _, name := range field.Names {
-								name.Name = ExportName(name.Name)
-							}
-						}
-					}
 				}
 			case *ast.ValueSpec:
 				if _, pub := f.Ext.PublicVars[spec]; pub {
@@ -50,6 +39,14 @@ func (f *File) Lower() {
 					}
 				}
 			}
+		}
+	}
+	// A field is exported only when it is marked pub in the struct. An
+	// unmarked field keeps its Chinese name and stays private, even in a
+	// public type.
+	for field := range f.Ext.PublicFields {
+		for _, name := range field.Names {
+			name.Name = ExportName(name.Name)
 		}
 	}
 	for field := range f.Ext.Named {
@@ -158,26 +155,56 @@ func isJSON(t types.Type) bool {
 	return ok && n.Obj().Name() == "Json" && n.Obj().Pkg() != nil && strings.HasSuffix(n.Obj().Pkg().Path(), "/gooruntime")
 }
 
-// isPublicType reports whether the named type is a public Goo type, by
-// checking whether its generated name appears as a value in the package's
-// Public map. The object carries the generated name, so the map is searched
-// by value.
-func (f *File) isPublicType(obj *types.TypeName) bool {
-	if obj == nil || obj.Pkg() == nil {
+// originalTypeName maps a generated type name back to its source name. A
+// type that is not public keeps its source name, so it maps to itself.
+func (f *File) originalTypeName(pkg, genName string) string {
+	for orig, gen := range f.Engine.Public[pkg] {
+		if gen == genName {
+			return orig
+		}
+	}
+	return genName
+}
+
+// isPublicFieldOn reports whether the field is marked pub on this type, or
+// on an embedded type that promotes the field into it. A promoted field
+// belongs to the embedded type, so its public status comes from there.
+func (f *File) isPublicFieldOn(n *types.Named, fieldName string, seen map[*types.Named]bool) bool {
+	if n == nil || n.Obj() == nil || n.Obj().Pkg() == nil || seen[n] {
 		return false
 	}
-	for _, gen := range f.Engine.Public[obj.Pkg().Path()] {
-		if gen == obj.Name() {
-			return true
+	seen[n] = true
+	pkg := n.Obj().Pkg().Path()
+	origType := f.originalTypeName(pkg, n.Obj().Name())
+	if f.Engine.PublicTypeFields[pkg][origType][fieldName] {
+		return true
+	}
+	st, ok := n.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for i := 0; i < st.NumFields(); i++ {
+		field := st.Field(i)
+		if !field.Embedded() {
+			continue
+		}
+		et := field.Type()
+		if p, ok := et.(*types.Pointer); ok {
+			et = p.Elem()
+		}
+		if en, ok := types.Unalias(et).(*types.Named); ok {
+			if f.isPublicFieldOn(en, fieldName, seen) {
+				return true
+			}
 		}
 	}
 	return false
 }
 // lowerStructLiteralKeys renames the field keys of composite literals whose
-// type is a public struct type. It runs before lowerNames, while the type
+// (type, field) is marked pub. It runs before lowerNames, while the type
 // name is still the original, so the public status can be read off the
-// Public map directly. Map and slice literals are skipped: their type is a
-// MapType or ArrayType, never a named type.
+// PublicTypeFields map directly. Map and slice literals are skipped: their
+// type is a MapType or ArrayType, never a named type.
 func (f *File) lowerStructLiteralKeys() {
 	dots := []string{}
 	for _, im := range f.AST.Imports {
@@ -187,19 +214,36 @@ func (f *File) lowerStructLiteralKeys() {
 			}
 		}
 	}
-	isPublicType := func(pkgPath, typeName string) bool {
+	isPublicField := func(pkgPath, typeName, fieldName string) bool {
 		if pkgPath == "" {
-			if f.Public[typeName] != "" {
+			if f.Engine.PublicTypeFields[f.PackagePath][typeName][fieldName] {
 				return true
 			}
 			for _, dot := range dots {
-				if f.Engine.Public[dot][typeName] != "" {
+				if f.Engine.PublicTypeFields[dot][typeName][fieldName] {
 					return true
 				}
 			}
 			return false
 		}
-		return f.Engine.Public[pkgPath][typeName] != ""
+		return f.Engine.PublicTypeFields[pkgPath][typeName][fieldName]
+	}
+	// publicTypeName returns the generated name of a public type, or "".
+	// It is used for an embedded field's key, which is the embedded
+	// type's name.
+	publicTypeName := func(pkgPath, typeName string) string {
+		if pkgPath != "" {
+			return f.Engine.Public[pkgPath][typeName]
+		}
+		if gen := f.Public[typeName]; gen != "" {
+			return gen
+		}
+		for _, dot := range dots {
+			if gen := f.Engine.Public[dot][typeName]; gen != "" {
+				return gen
+			}
+		}
+		return ""
 	}
 	ast.Inspect(f.AST, func(n ast.Node) bool {
 		lit, ok := n.(*ast.CompositeLit)
@@ -226,13 +270,21 @@ func (f *File) lowerStructLiteralKeys() {
 			}
 			break
 		}
-		if typeName == "" || !isPublicType(pkgPath, typeName) {
+		if typeName == "" {
 			return true
 		}
 		for _, elt := range lit.Elts {
 			if kv, ok := elt.(*ast.KeyValueExpr); ok {
 				if id, ok := kv.Key.(*ast.Ident); ok {
-					id.Name = ExportName(id.Name)
+					if isPublicField(pkgPath, typeName, id.Name) {
+						id.Name = ExportName(id.Name)
+					} else if gen := publicTypeName(pkgPath, id.Name); gen != "" {
+						// An embedded field's key is the embedded type's
+						// name. A named field and an embedded type cannot
+						// share a name in one struct, so reaching here
+						// means the key is the embedded type.
+						id.Name = gen
+					}
 				}
 			}
 		}
@@ -288,23 +340,13 @@ func (f *File) lowerNames() {
 							return true
 						}
 					}
-					// Field of a public struct type. The field was renamed
-					// in the declaration, so rename the access too. The
-					// generated name is checked against the struct's direct
-					// fields: a promoted field belongs to the embedded type,
-					// whose own public status decides it, so it is left
-					// alone here.
-					if f.isPublicType(n.Obj()) {
-						if st, ok := n.Underlying().(*types.Struct); ok {
-							if gen := ExportName(id.Name); gen != id.Name {
-								for i := 0; i < st.NumFields(); i++ {
-									if st.Field(i).Name() == gen {
-										id.Name = gen
-										return true
-									}
-								}
-							}
-						}
+					// Field marked pub on this (type, field). The field was
+					// renamed in the declaration, so rename the access too.
+					// A promoted field belongs to the embedded type that
+					// declares it, so embedded types are walked for it.
+					if f.isPublicFieldOn(n, id.Name, map[*types.Named]bool{}) {
+						id.Name = ExportName(id.Name)
+						return true
 					}
 				}
 			}

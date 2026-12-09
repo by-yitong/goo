@@ -91,7 +91,7 @@ func TestImportPathCompletions(t *testing.T) {
 }
 
 func TestPublicTypeCompletions(t *testing.T) {
-	lib := "package utils\npub type 工具 struct{ 名字 string }\npub var 计数 int = 1\npub const 限额 = 100\npub func 新建工具({名字 string}) 工具 { return 工具{名字: 名字} }\npub func (t 工具) 问好({称呼 string = \"你好\"}) string { return 称呼 + \",\" + t.名字 }\n"
+	lib := "package utils\npub type 工具 struct{ pub 名字 string }\npub var 计数 int = 1\npub const 限额 = 100\npub func 新建工具({名字 string}) 工具 { return 工具{名字: 名字} }\npub func (t 工具) 问好({称呼 string = \"你好\"}) string { return 称呼 + \",\" + t.名字 }\n"
 	main := "package main\nimport \"example.com/pubtype/utils\"\nfunc main(){\n t := utils.新建工具(名字: \"阿伟\")\n t.问好(ch)\n}\n"
 	s, uris := testServer(t, "example.com/pubtype", map[string]string{
 		"utils/utils.goo": lib,

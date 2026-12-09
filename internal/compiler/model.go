@@ -61,9 +61,10 @@ type Engine struct {
 	RuntimePath  string
 	CheckedFiles map[string]*File
 	Inputs       map[string]Input
-	Public       map[string]map[string]string
-	PublicFields map[string]map[string]string
-	Functions    map[string]*Function
+	Public          map[string]map[string]string
+	PublicFields    map[string]map[string]string
+	PublicTypeFields map[string]map[string]map[string]bool
+	Functions       map[string]*Function
 	Types        map[string]types.Type
 	Objects      map[string]types.Object
 	Signatures   map[string]*Signature
@@ -78,7 +79,7 @@ type Function struct {
 }
 
 func New(runtimePath string, inputs []Input) *Engine {
-	e := &Engine{CheckedFiles: map[string]*File{}, Defaults: map[string]string{}, RuntimePath: runtimePath, Inputs: map[string]Input{}, Public: map[string]map[string]string{}, PublicFields: map[string]map[string]string{}, Functions: map[string]*Function{}, Imported: map[string]*types.Package{}, Types: map[string]types.Type{}, Objects: map[string]types.Object{}, Signatures: map[string]*Signature{}}
+	e := &Engine{CheckedFiles: map[string]*File{}, Defaults: map[string]string{}, RuntimePath: runtimePath, Inputs: map[string]Input{}, Public: map[string]map[string]string{}, PublicFields: map[string]map[string]string{}, PublicTypeFields: map[string]map[string]map[string]bool{}, Functions: map[string]*Function{}, Imported: map[string]*types.Package{}, Types: map[string]types.Type{}, Objects: map[string]types.Object{}, Signatures: map[string]*Signature{}}
 	for _, in := range inputs {
 		e.Inputs[filepath.Clean(in.Name)] = in
 		f, _ := e.Parse(token.NewFileSet(), in)
@@ -103,16 +104,46 @@ func New(runtimePath string, inputs []Input) *Engine {
 			name := ts.Name.Name
 			gen := ExportName(name)
 			e.Public[in.PackagePath][name] = gen
-			// A public type exports all of its fields. Record the
-			// generated field name so the LSP can map it back to the
-			// source name in completions, hover and diagnostics.
-			if e.PublicFields[in.PackagePath] == nil {
-				e.PublicFields[in.PackagePath] = map[string]string{}
+		}
+		// A field is exported only when it is marked pub in the struct,
+		// independent of the type's own pub status (like Go, where a
+		// private type can have public fields). Record the generated field
+		// name so the LSP can map it back to the source name, and record
+		// the (type, field) pair so the compiler can decide per field.
+		for field := range f.Ext.PublicFields {
+			for _, name := range field.Names {
+				if e.PublicFields[in.PackagePath] == nil {
+					e.PublicFields[in.PackagePath] = map[string]string{}
+				}
+				e.PublicFields[in.PackagePath][ExportName(name.Name)] = name.Name
 			}
-			if st, ok := ts.Type.(*ast.StructType); ok {
+		}
+		for _, decl := range f.AST.Decls {
+			g, ok := decl.(*ast.GenDecl)
+			if !ok || g.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range g.Specs {
+				ts, ok := spec.(*ast.TypeSpec)
+				if !ok {
+					continue
+				}
+				st, ok := ts.Type.(*ast.StructType)
+				if !ok {
+					continue
+				}
 				for _, field := range st.Fields.List {
-					for _, fname := range field.Names {
-						e.PublicFields[in.PackagePath][ExportName(fname.Name)] = fname.Name
+					if _, pub := f.Ext.PublicFields[field]; !pub {
+						continue
+					}
+					if e.PublicTypeFields[in.PackagePath] == nil {
+						e.PublicTypeFields[in.PackagePath] = map[string]map[string]bool{}
+					}
+					if e.PublicTypeFields[in.PackagePath][ts.Name.Name] == nil {
+						e.PublicTypeFields[in.PackagePath][ts.Name.Name] = map[string]bool{}
+					}
+					for _, name := range field.Names {
+						e.PublicTypeFields[in.PackagePath][ts.Name.Name][name.Name] = true
 					}
 				}
 			}

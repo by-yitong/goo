@@ -659,12 +659,57 @@ func (p *parser) parseArrayFieldOrTypeInstance(x *ast.Ident) (*ast.Ident, ast.Ex
 	return nil, packIndexExpr(x, lbrack, args, rbrack)
 }
 
+// peekFieldPub reports whether the identifier pub at the current position
+// is a public marker for a struct field, rather than the field's own name.
+// It reads the next two tokens with a fresh scanner on a separate file, so
+// the peek never disturbs the real scanner's state or the file's line table.
+// A marker is followed by a field name and then a type (or a comma for a
+// multi-name field); a field named pub is followed by its type, a comma, or
+// the end of the field.
+func (p *parser) peekFieldPub() bool {
+	fset := token.NewFileSet()
+	file := fset.AddFile("", p.file.Base(), p.file.Size())
+	var s scanner.Scanner
+	s.Init(file, p.src, nil, 0)
+	target := p.file.Offset(p.pos) + len("pub")
+	for {
+		pos, tok, _ := s.Scan()
+		if tok == token.EOF {
+			return false
+		}
+		if file.Offset(pos) < target {
+			continue
+		}
+		if tok != token.IDENT {
+			return false
+		}
+		_, tok2, _ := s.Scan()
+		switch tok2 {
+		case token.COMMA, token.IDENT, token.LBRACK, token.MUL, token.LPAREN, token.MAP, token.CHAN, token.FUNC, token.STRUCT, token.INTERFACE, token.ARROW:
+			return true
+		}
+		return false
+	}
+}
+
 func (p *parser) parseFieldDecl() *ast.Field {
 	if p.trace {
 		defer un(trace(p, "FieldDecl"))
 	}
 
 	doc := p.leadComment
+
+	// A field marked pub is exported (renamed to Goo_<name>). This only
+	// applies to struct fields; parseFieldDecl is not used for function
+	// parameters. pub is also a common Go field name (public key), so it
+	// is only a marker when followed by a field name and then a type (or
+	// a comma for a multi-name field); otherwise pub is the field's own
+	// name.
+	var pubPos token.Pos
+	if p.tok == token.IDENT && p.lit == "pub" && p.peekFieldPub() {
+		pubPos = p.pos
+		p.next()
+	}
 
 	var names []*ast.Ident
 	var typ ast.Expr
@@ -747,6 +792,9 @@ func (p *parser) parseFieldDecl() *ast.Field {
 	comment := p.expectSemi()
 
 	field := &ast.Field{Doc: doc, Names: names, Type: typ, Tag: tag, Comment: comment}
+	if pubPos.IsValid() && len(names) > 0 {
+		p.ext.PublicFields[field] = pubPos
+	}
 	return field
 }
 

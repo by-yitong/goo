@@ -89,6 +89,14 @@ func Format(source string) (string, error) {
 				}
 				delete(replacements, id.Name)
 				first.Name = id.Name
+			case *ast.Field:
+				// A field marked pub: the printer drops pub (it is not in
+				// the AST), so restore it before the field's first name.
+				if _, ok := ext.PublicFields[x]; ok && len(x.Names) > 0 {
+					first := x.Names[0]
+					id := placeholder("pub " + first.Name)
+					first.Name = id.Name
+				}
 			case *ast.FuncType:
 				if x.Params == nil {
 					break
