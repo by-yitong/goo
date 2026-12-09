@@ -173,8 +173,21 @@ func (e *Engine) Parse(fset *token.FileSet, in Input) (*File, error) {
 	return f, err
 }
 func (f *File) key(pos token.Pos) string { return f.Name + ":" + strconv.Itoa(f.Token.Offset(pos)) }
+// PosError is a lowering error that keeps its source position, so the LSP can
+// draw the diagnostic at the right place instead of at the top of the file.
+// It still prints as "file:line:col: message" for the CLI.
+type PosError struct {
+	Pos  token.Pos
+	Fset *token.FileSet
+	Msg  string
+}
+
+func (e *PosError) Error() string {
+	return fmt.Sprintf("%s: %s", e.Fset.Position(e.Pos), e.Msg)
+}
+
 func (f *File) err(pos token.Pos, format string, args ...any) {
-	f.Errors = append(f.Errors, fmt.Errorf("%s: %s", f.Fset.Position(pos), fmt.Sprintf(format, args...)))
+	f.Errors = append(f.Errors, &PosError{Pos: pos, Fset: f.Fset, Msg: fmt.Sprintf(format, args...)})
 }
 func (f *File) exprKey(x ast.Expr) string { return f.key(x.Pos()) + ":" + reflect.TypeOf(x).String() }
 func (f *File) typeOf(x ast.Expr) types.Type {

@@ -52,28 +52,81 @@ func (s *Server) originalNames(value string) string {
 	return b.String()
 }
 func (s *Server) publishSyntaxDiagnostics(result *compiler.Result) {
+	if s.DiagSource == nil {
+		s.DiagSource = map[string]string{}
+		s.DiagFormat = map[string][]any{}
+	}
 	for uri := range s.Open {
 		source := s.Documents[Path(uri)]
-		_, err := compiler.Format(source)
-		diagnostics := []any{}
-		if err != nil {
-			if list, ok := err.(scanner.ErrorList); ok {
-				for _, e := range list {
-					at := sourcemap.At(source, e.Pos.Offset)
-					diagnostics = append(diagnostics, map[string]any{"range": sourcemap.Range{Start: at, End: at}, "severity": 1, "source": "goo", "message": e.Msg})
+		// Formatting (and its parse errors) depends only on the document
+		// text; re-running it for every open file on every analysis is
+		// pure waste. Cache it per document version.
+		formatDiags, ok := s.DiagFormat[uri]
+		if !ok || s.DiagSource[uri] != source {
+			formatDiags = nil
+			if _, err := compiler.Format(source); err != nil {
+				if list, ok := err.(scanner.ErrorList); ok {
+					for _, e := range list {
+						formatDiags = append(formatDiags, map[string]any{"range": diagnosticRange(source, e.Pos.Offset), "severity": 1, "source": "goo", "message": e.Msg})
+					}
+				} else {
+					formatDiags = append(formatDiags, map[string]any{"range": sourcemap.Range{}, "severity": 1, "source": "goo", "message": err.Error()})
 				}
-			} else {
-				diagnostics = append(diagnostics, map[string]any{"range": sourcemap.Range{}, "severity": 1, "source": "goo", "message": err.Error()})
 			}
+			s.DiagSource[uri] = source
+			s.DiagFormat[uri] = formatDiags
 		}
+		diagnostics := append([]any{}, formatDiags...)
 		// gopls supplies type diagnostics; Goo supplies parser and lowering diagnostics.
 		if out := s.output(uri); out != nil {
 			for _, e := range out.File.Errors {
-				diagnostics = append(diagnostics, map[string]any{"range": sourcemap.Range{}, "severity": 1, "source": "goo", "message": e.Error()})
+				msg := e.Error()
+				rng := sourcemap.Range{}
+				if pe, ok := e.(*compiler.PosError); ok {
+					msg = pe.Msg
+					rng = diagnosticRange(source, pe.Fset.Position(pe.Pos).Offset)
+				}
+				diagnostics = append(diagnostics, map[string]any{"range": rng, "severity": 1, "source": "goo", "message": msg})
 			}
 		}
 		s.Client.Write(Message{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": map[string]any{"uri": uri, "diagnostics": diagnostics}})
 	}
+}
+
+// diagnosticRange covers the identifier or literal at the offset so the
+// squiggle lands on the token instead of collapsing to a point (or to the
+// top of the file when no range was given at all).
+func diagnosticRange(source string, offset int) sourcemap.Range {
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > len(source) {
+		offset = len(source)
+	}
+	start := offset
+	for start > 0 {
+		r, n := utf8.DecodeLastRuneInString(source[:start])
+		if r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			break
+		}
+		start -= n
+	}
+	end := offset
+	for end < len(source) {
+		r, n := utf8.DecodeRuneInString(source[end:])
+		if r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			break
+		}
+		end += n
+	}
+	if end == start {
+		if end < len(source) {
+			end++
+		} else if start > 0 {
+			start--
+		}
+	}
+	return sourcemap.Range{Start: sourcemap.At(source, start), End: sourcemap.At(source, end)}
 }
 func (s *Server) mapSemanticTokens(result map[string]any, out *compiler.Output) {
 	if out == nil {
@@ -156,6 +209,12 @@ func (s *Server) recordResolveURIs(value any, uri string) {
 		}
 	case map[string]any:
 		if data, ok := v["data"]; ok && uri != "" {
+			// Resolve entries are only needed for completion items the
+			// client is showing right now; bound the map so a long session
+			// does not accumulate stale entries forever.
+			if len(s.ResolveURIs) > 1024 {
+				s.ResolveURIs = map[string]string{}
+			}
 			s.ResolveURIs[idKey(data)] = uri
 		}
 		for key, child := range v {

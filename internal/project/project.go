@@ -23,6 +23,9 @@ type Project struct {
 	Inputs       []compiler.Input
 	RuntimePath  string
 	Documents    map[string]string
+	// SkipPrune lets a long-lived LSP skip the whole-tree sweep for stale
+	// generated files after the first pass; the LSP never writes them.
+	SkipPrune bool
 }
 
 func Open(dir string, documents map[string]string) (*Project, error) {
@@ -71,13 +74,16 @@ func Open(dir string, documents map[string]string) (*Project, error) {
 		if !strings.HasSuffix(name, ".goo") {
 			return nil
 		}
-		b, err := os.ReadFile(name)
-		if err != nil {
-			return err
-		}
-		source := string(b)
+		// Open documents already carry the content; do not re-read them.
+		var source string
 		if v, ok := normalized[pathKey(name)]; ok {
 			source = v
+		} else {
+			b, err := os.ReadFile(name)
+			if err != nil {
+				return err
+			}
+			source = string(b)
 		}
 		rel, _ := filepath.Rel(abs, filepath.Dir(name))
 		pkg := p.Module
@@ -114,8 +120,10 @@ func (p *Project) Compile() (*compiler.Result, error) {
 }
 
 func (p *Project) CompileContext(ctx context.Context) (*compiler.Result, error) {
-	if err := p.prune(); err != nil {
-		return nil, err
+	if !p.SkipPrune {
+		if err := p.prune(); err != nil {
+			return nil, err
+		}
 	}
 	overlay := map[string][]byte{}
 	if len(p.Inputs) > 0 {

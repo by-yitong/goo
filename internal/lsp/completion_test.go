@@ -3,11 +3,123 @@ package lsp
 import (
 	"goo/internal/project"
 	"goo/internal/sourcemap"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func testServer(t *testing.T, module string, files map[string]string) (*Server, map[string]string) {
+	t.Helper()
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module "+module+"\n\ngo 1.27\n"), 0644)
+	uris := map[string]string{}
+	for rel, source := range files {
+		name := filepath.Join(dir, rel)
+		os.MkdirAll(filepath.Dir(name), 0755)
+		os.WriteFile(name, []byte(source), 0644)
+		uris[rel] = URI(name)
+	}
+	p, e := project.Open(dir, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	r, e := p.Compile()
+	if e != nil {
+		t.Fatal(e)
+	}
+	s := New(io.Discard)
+	for rel, source := range files {
+		s.Documents[filepath.Join(dir, rel)] = source
+	}
+	for n, out := range r.Files {
+		s.Outputs[URI(n)] = out
+	}
+	return s, uris
+}
+
+func findLabel(t *testing.T, ctx *completionContext, label string) map[string]any {
+	t.Helper()
+	if ctx == nil {
+		t.Fatalf("no completion context for %q", label)
+	}
+	for _, item := range ctx.Items {
+		if text(obj(item)["label"]) == label {
+			return obj(item)
+		}
+	}
+	t.Fatalf("missing completion %q: %#v", label, ctx.Items)
+	return nil
+}
+
+func TestImportPathCompletions(t *testing.T) {
+	s, uris := testServer(t, "example.com/imports", map[string]string{
+		"utils/utils.goo": "package utils\npub func 获取数据() string {return \"ok\"}\n",
+		"main.goo":        "package main\nimport \"uti\"\nfunc main(){}\n",
+	})
+	mainURI := uris["main.goo"]
+	mainSource := "package main\nimport \"uti\"\nfunc main(){}\n"
+	at := strings.Index(mainSource, "uti") + len("uti")
+	ctx := s.sourceCompletions(mainURI, sourcemap.At(mainSource, at))
+	item := findLabel(t, ctx, "example.com/imports/utils")
+	if got := text(obj(obj(item)["textEdit"])["newText"]); got != "example.com/imports/utils" {
+		t.Fatalf("import insertion: %q", got)
+	}
+	// An empty import string lists every module package.
+	empty := "package main\nimport \"\"\nfunc main(){}\n"
+	s.Documents[Path(mainURI)] = empty
+	at = strings.Index(empty, "\"\"") + 1
+	ctx = s.sourceCompletions(mainURI, sourcemap.At(empty, at))
+	findLabel(t, ctx, "example.com/imports/utils")
+	// A string that is not an import path gets no import completions.
+	plain := "package main\nvar x = \"uti\"\n"
+	s.Documents[Path(mainURI)] = plain
+	at = strings.Index(plain, "uti") + len("uti")
+	ctx = s.sourceCompletions(mainURI, sourcemap.At(plain, at))
+	for _, item := range ctx.Items {
+		if strings.Contains(text(obj(item)["label"]), "example.com/imports/utils") {
+			t.Fatalf("import completion leaked into a plain string: %#v", ctx.Items)
+		}
+	}
+	// An import block offers the same paths.
+	block := "package main\nimport (\n\"uti\"\n)\nfunc main(){}\n"
+	s.Documents[Path(mainURI)] = block
+	at = strings.Index(block, "uti") + len("uti")
+	ctx = s.sourceCompletions(mainURI, sourcemap.At(block, at))
+	findLabel(t, ctx, "example.com/imports/utils")
+}
+
+func TestMethodNamedArgumentCompletions(t *testing.T) {
+	s, uris := testServer(t, "example.com/method", map[string]string{
+		"main.goo": "package main\ntype Tool struct{}\nfunc (t Tool) 绘制线条({线条颜色 string = \"black\"}) {}\nfunc main(){\n var tool Tool\n tool.绘制线条(xty)\n}\n",
+	})
+	source := "package main\ntype Tool struct{}\nfunc (t Tool) 绘制线条({线条颜色 string = \"black\"}) {}\nfunc main(){\n var tool Tool\n tool.绘制线条(xty)\n}\n"
+	at := strings.Index(source, "xty") + len("xty")
+	ctx := s.sourceCompletions(uris["main.goo"], sourcemap.At(source, at))
+	item := findLabel(t, ctx, "线条颜色")
+	if got := text(obj(obj(item)["textEdit"])["newText"]); got != "线条颜色: " {
+		t.Fatalf("named argument insertion: %q", got)
+	}
+}
+
+func TestPackageMemberFallbackForWrongImport(t *testing.T) {
+	s, uris := testServer(t, "example.com/fallback", map[string]string{
+		"utils/utils.goo": "package utils\npub func 获取数据() string {return \"ok\"}\n",
+		"main.goo":        "package main\nimport \"utils\"\nfunc main(){utils.",
+	})
+	source := "package main\nimport \"utils\"\nfunc main(){utils."
+	at := len(source)
+	ctx := s.sourceCompletions(uris["main.goo"], sourcemap.At(source, at))
+	item := findLabel(t, ctx, "获取数据")
+	edits, _ := obj(item)["additionalTextEdits"].([]any)
+	if len(edits) == 0 {
+		t.Fatal("missing import fix edit", item)
+	}
+	if got := text(obj(edits[0])["newText"]); got != "\"example.com/fallback/utils\"" {
+		t.Fatalf("import fix edit: %q", got)
+	}
+}
 
 func TestScopedPinyinCompletion(t *testing.T) {
 	dir := t.TempDir()

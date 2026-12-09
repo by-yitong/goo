@@ -19,6 +19,7 @@ func (s *Server) scheduleAnalysis(p *project.Project) {
 	s.AnalysisCancel = cancel
 	s.AnalysisVersion++
 	version := s.AnalysisVersion
+	versions := s.snapshotVersions(p)
 	s.AnalysisPending = true
 	go func() {
 		timer := time.NewTimer(100 * time.Millisecond)
@@ -39,6 +40,9 @@ func (s *Server) scheduleAnalysis(p *project.Project) {
 			s.Log.Print(err)
 		} else if err = s.applyAnalysis(p, result); err != nil {
 			s.Log.Print(err)
+		} else {
+			s.AnalyzedVersions = versions
+			s.AnalysisDirty = false
 		}
 		pending := s.Pending
 		s.Pending = nil
@@ -49,6 +53,42 @@ func (s *Server) scheduleAnalysis(p *project.Project) {
 		}
 	}()
 }
+// snapshotVersions records the document versions the current analysis
+// snapshot was taken from, so requests can tell whether the last completed
+// analysis still describes a document.
+func (s *Server) snapshotVersions(p *project.Project) map[string]int {
+	versions := map[string]int{}
+	for _, in := range p.Inputs {
+		versions[URI(in.Name)] = s.Versions[URI(in.Name)]
+	}
+	for name := range s.Documents {
+		versions[URI(name)] = s.Versions[URI(name)]
+	}
+	return versions
+}
+
+// freshSource reports whether the last completed analysis covers this
+// document at its current version. A document that changed since the
+// analysis (or was never analyzed) must wait for the re-analysis: serving it
+// from stale type information gives wrong scopes and positions.
+func (s *Server) freshSource(uri string) bool {
+	if s.completionFile(uri) == nil {
+		return false
+	}
+	if v, ok := s.AnalyzedVersions[uri]; ok {
+		return v == s.Versions[uri]
+	}
+	return false
+}
+
+// freshAll reports whether the last completed analysis still describes every
+// document. Cross-file results (definitions, references, renames, hovers)
+// need this: a target in an edited file otherwise comes back at its pre-edit
+// position even when the requesting document itself is unchanged.
+func (s *Server) freshAll() bool {
+	return !s.AnalysisDirty
+}
+
 func (s *Server) cancelPending(id any) {
 	for i, message := range s.Pending {
 		if idKey(message["id"]) == idKey(id) {

@@ -20,6 +20,9 @@ func (s *Server) sourceCompletions(uri string, position sourcemap.Position) *com
 	end := sourcemap.Offset(source, position)
 	start := identifierStart(source, end)
 	ctx := &completionContext{Query: source[start:end], Range: sourcemap.Range{Start: sourcemap.At(source, start), End: position}, Items: []any{}}
+	if ictx := s.importPathCompletions(uri, source, end); ictx != nil {
+		return ictx
+	}
 	if !completionCode(source, end) {
 		return ctx
 	}
@@ -75,7 +78,163 @@ func completionCode(source string, end int) bool {
 			return true
 		}
 		if (tok == token.COMMENT || tok == token.STRING || tok == token.CHAR) && end <= off+len(lit) {
-			return false
+			if end < off+len(lit) {
+				return false
+			}
+			// The caret sits exactly at the end of the token. A line
+			// comment is still being typed there, and an unterminated
+			// string or char literal is still open; a closed string, a
+			// closed char, or a block comment is already behind us.
+			if tok == token.COMMENT && strings.HasPrefix(lit, "//") {
+				return false
+			}
+			if (tok == token.STRING || tok == token.CHAR) && !terminatedLiteral(lit) {
+				return false
+			}
+		}
+	}
+}
+
+// terminatedLiteral reports whether a scanned string or char literal has its
+// closing quote. An unterminated literal runs to end of file, so the caret at
+// its end is still inside it.
+func terminatedLiteral(lit string) bool {
+	if len(lit) < 2 {
+		return false
+	}
+	quote := lit[0]
+	if quote != '"' && quote != '\'' && quote != '`' {
+		return false
+	}
+	if lit[len(lit)-1] != quote {
+		return false
+	}
+	if quote == '`' {
+		return true
+	}
+	slashes := 0
+	for i := len(lit) - 2; i >= 0 && lit[i] == '\\'; i-- {
+		slashes++
+	}
+	return slashes%2 == 0
+}
+
+// importPathCompletions offers module package paths while the caret is inside
+// an import path string. gopls answers the same question, but only after a
+// full analysis and a backend round trip; the local list is instant, which is
+// what makes a wrong path visible before the user commits it.
+func (s *Server) importPathCompletions(uri, source string, end int) *completionContext {
+	query, rng, ok := importStringAt(source, end)
+	if !ok {
+		return nil
+	}
+	f := s.completionFile(uri)
+	if f == nil {
+		return nil
+	}
+	paths := map[string]bool{}
+	names := projectPackages(f.Engine)
+	for path := range names {
+		paths[path] = true
+	}
+	for path := range f.Engine.Imported {
+		paths[path] = true
+	}
+	sorted := []string{}
+	for path := range paths {
+		if path == f.PackagePath {
+			continue
+		}
+		sorted = append(sorted, path)
+	}
+	sort.Strings(sorted)
+	ctx := &completionContext{Query: query, Range: rng, Items: []any{}}
+	for _, path := range sorted {
+		if query != "" && !strings.HasPrefix(path, query) && !strings.Contains(path, query) {
+			continue
+		}
+		name := names[path]
+		if name == "" {
+			if pkg := f.Engine.Imported[path]; pkg != nil {
+				name = pkg.Name()
+			}
+		}
+		ctx.Items = append(ctx.Items, completionItem(path, path, name, 9, ctx))
+	}
+	return ctx
+}
+
+// importStringAt returns the partial import path under the caret and the range
+// of the string contents, when the caret is inside an import path literal.
+func importStringAt(source string, end int) (string, sourcemap.Range, bool) {
+	fs := token.NewFileSet()
+	file := fs.AddFile("", -1, len(source))
+	var scan scanner.Scanner
+	scan.Init(file, []byte(source), func(token.Position, string) {}, scanner.ScanComments)
+	// 0 = ordinary code, 1 = just saw `import`, 2 = `import <name>`,
+	// 3 = inside `import (...)`.
+	state := 0
+	for {
+		pos, tok, lit := scan.Scan()
+		if tok == token.EOF {
+			return "", sourcemap.Range{}, false
+		}
+		off := file.Offset(pos)
+		if off > end {
+			return "", sourcemap.Range{}, false
+		}
+		switch tok {
+		case token.IMPORT:
+			state = 1
+		case token.LPAREN:
+			if state == 1 {
+				state = 3
+			} else if state != 3 {
+				state = 0
+			}
+		case token.RPAREN:
+			if state == 3 {
+				state = 0
+			}
+		case token.IDENT:
+			if state == 1 || state == 3 {
+				state = 2
+			} else if state == 2 {
+				state = 0
+			}
+		case token.PERIOD:
+			if state == 1 || state == 3 {
+				state = 2
+			}
+		case token.STRING:
+			if state == 1 || state == 2 || state == 3 {
+				if end >= off && end <= off+len(lit) {
+					contentStart := off + 1
+					contentEnd := off + len(lit)
+					if terminatedLiteral(lit) {
+						contentEnd = off + len(lit) - 1
+					}
+					if end < contentStart || end > contentEnd {
+						return "", sourcemap.Range{}, false
+					}
+					rng := sourcemap.Range{Start: sourcemap.At(source, contentStart), End: sourcemap.At(source, contentEnd)}
+					return source[contentStart:end], rng, true
+				}
+				if state != 3 {
+					state = 0
+				}
+			} else {
+				state = 0
+			}
+		case token.SEMICOLON:
+			if state == 1 || state == 2 {
+				state = 0
+			}
+		case token.COMMENT:
+		default:
+			if state == 1 || state == 2 {
+				state = 0
+			}
 		}
 	}
 }
@@ -128,6 +287,32 @@ func (s *Server) packageMembers(uri, source string, start int, ctx *completionCo
 		}
 	}
 	pkg := f.Engine.Imported[path]
+	if path != "" && (pkg == nil || len(pkg.Scope().Names()) == 0) {
+		// The import is written but resolves to nothing (usually a wrong
+		// path for a local package; an unresolvable import still leaves an
+		// empty placeholder in the engine). Fall back to a local package
+		// with the same name and offer to fix the import instead of going
+		// silent.
+		fallback := ""
+		for candidate, name := range projectPackages(f.Engine) {
+			if candidate != f.PackagePath && name == receiver {
+				if fallback != "" {
+					fallback = ""
+					break
+				}
+				fallback = candidate
+			}
+		}
+		if fallback == "" || fallback == path {
+			return
+		}
+		importEdits = replaceImport(source, path, fallback)
+		if len(importEdits) == 0 {
+			return
+		}
+		path = fallback
+		pkg = f.Engine.Imported[path]
+	}
 	if pkg == nil {
 		return
 	}
@@ -181,6 +366,28 @@ func sourceImport(source, path string) []any {
 	}
 	at := sourcemap.At(source, fs.File(a.Pos()).Offset(a.Name.End()))
 	return []any{map[string]any{"range": sourcemap.Range{Start: at, End: at}, "newText": "\n\nimport " + strconv.Quote(path) + "\n"}}
+}
+
+// replaceImport rewrites the path of the import spec that brings in `bad` to
+// `good`, so accepting a member completion can fix a wrong import instead of
+// adding a second import next to the broken one.
+func replaceImport(source, bad, good string) []any {
+	fs := token.NewFileSet()
+	a, err := parser.ParseFile(fs, "source.goo", source, parser.ImportsOnly)
+	if err != nil || a == nil {
+		return nil
+	}
+	for _, im := range a.Imports {
+		p, _ := strconv.Unquote(im.Path.Value)
+		if p != bad {
+			continue
+		}
+		tf := fs.File(a.Pos())
+		start := tf.Offset(im.Path.Pos())
+		end := tf.Offset(im.Path.End())
+		return []any{map[string]any{"range": sourcemap.Range{Start: sourcemap.At(source, start), End: sourcemap.At(source, end)}, "newText": strconv.Quote(good)}}
+	}
+	return nil
 }
 func (s *Server) localPackages(uri, source string, ctx *completionContext) {
 	if ctx.Query == "" {

@@ -36,6 +36,11 @@ type Server struct {
 	Pending         []Message
 	Closing         bool
 	Root            string
+	Pruned          bool
+	AnalysisDirty   bool
+	AnalyzedVersions map[string]int
+	DiagSource      map[string]string
+	DiagFormat      map[string][]any
 	Virtual         map[string]string
 	Documents       map[string]string
 	Outputs         map[string]*compiler.Output
@@ -51,7 +56,7 @@ type Server struct {
 }
 
 func New(w io.Writer) *Server {
-	return &Server{Documents: map[string]string{}, Outputs: map[string]*compiler.Output{}, Requests: map[string]request{}, BackendRequests: map[string]bool{}, Open: map[string]bool{}, Versions: map[string]int{}, ResolveURIs: map[string]string{}, RenameNames: map[string]string{}, Client: &Writer{w: w}, Log: log.New(os.Stderr, "goo lsp: ", log.LstdFlags)}
+	return &Server{Documents: map[string]string{}, Outputs: map[string]*compiler.Output{}, Requests: map[string]request{}, BackendRequests: map[string]bool{}, Open: map[string]bool{}, Versions: map[string]int{}, AnalyzedVersions: map[string]int{}, ResolveURIs: map[string]string{}, RenameNames: map[string]string{}, Client: &Writer{w: w}, Log: log.New(os.Stderr, "goo lsp: ", log.LstdFlags)}
 }
 func URI(name string) string {
 	name = filepath.ToSlash(name)
@@ -161,6 +166,7 @@ func (s *Server) start(params map[string]any) error {
 	return nil
 }
 func (s *Server) refresh() error {
+	s.AnalysisDirty = true
 	documents := map[string]string{}
 	for name, source := range s.Documents {
 		documents[name] = source
@@ -169,6 +175,8 @@ func (s *Server) refresh() error {
 	if err != nil {
 		return err
 	}
+	p.SkipPrune = s.Pruned
+	s.Pruned = true
 	if s.Backend != nil {
 		s.scheduleAnalysis(p)
 		return nil
@@ -177,7 +185,12 @@ func (s *Server) refresh() error {
 	if err != nil {
 		return err
 	}
-	return s.applyAnalysis(p, r)
+	if err := s.applyAnalysis(p, r); err != nil {
+		return err
+	}
+	s.AnalyzedVersions = s.snapshotVersions(p)
+	s.AnalysisDirty = false
+	return nil
 }
 func (s *Server) applyAnalysis(p *project.Project, r *compiler.Result) error {
 	next := map[string]*compiler.Output{}
@@ -252,7 +265,16 @@ func (s *Server) handle(m Message) error {
 		s.AnalysisPending = false
 		s.Closing = true
 	}
-	if m["id"] != nil && sourceDocument(uri) && s.AnalysisPending && method != "textDocument/formatting" {
+	// Completions only describe the requested document, so they can be
+	// served as soon as that document is fresh. Definitions, references,
+	// renames and hovers can point into any file, so they wait until the
+	// whole analysis is fresh; otherwise a target in an edited file comes
+	// back at its pre-edit position.
+	fresh := s.freshSource(uri)
+	if method != "textDocument/completion" {
+		fresh = s.freshAll()
+	}
+	if m["id"] != nil && sourceDocument(uri) && s.AnalysisPending && method != "textDocument/formatting" && !fresh {
 		s.Pending = append(s.Pending, m)
 		return nil
 	}
@@ -270,6 +292,14 @@ func (s *Server) handle(m Message) error {
 		if changes, ok := params["changes"].([]any); ok {
 			for _, c := range changes {
 				change := obj(c)
+				// A file changed on disk is no longer described by the last
+				// analysis; drop it so its requests wait for the new one.
+				delete(s.AnalyzedVersions, text(change["uri"]))
+				// A generated file created outside the LSP re-enables the
+				// one-time stale-file sweep on the next analysis.
+				if strings.HasSuffix(text(change["uri"]), "_goo_gen.go") || strings.HasSuffix(text(change["uri"]), "_goo_gen_test.go") {
+					s.Pruned = false
+				}
 				change["uri"] = s.generatedURI(text(change["uri"]))
 			}
 		}
@@ -320,6 +350,8 @@ func (s *Server) handle(m Message) error {
 			s.invalidatePending(uri)
 			delete(s.Open, uri)
 			delete(s.Documents, Path(uri))
+			delete(s.DiagSource, uri)
+			delete(s.DiagFormat, uri)
 			if err := s.refresh(); err != nil {
 				s.Log.Print(err)
 			}
@@ -538,12 +570,20 @@ func (s *Server) mapValue(value any, uri string, editing bool) {
 					v[key] = origin.Map.OriginalRange(decodeRange(child))
 				}
 			case "changes":
+				// Collect the rewrites first: renaming keys while ranging
+				// over the map can visit the new key in the same pass and
+				// map the edits a second time.
+				type rename struct{ from, to string }
+				var renames []rename
 				for u, edits := range obj(child) {
 					s.mapValue(edits, u, true)
 					if o := s.generatedOutput(u); o != nil {
-						delete(obj(child), u)
-						obj(child)[URI(o.Name)] = edits
+						renames = append(renames, rename{u, URI(o.Name)})
 					}
+				}
+				for _, r := range renames {
+					obj(child)[r.to] = obj(child)[r.from]
+					delete(obj(child), r.from)
 				}
 			case "name", "label", "filterText", "insertText", "newText", "detail", "value", "placeholder", "message":
 				if str, ok := child.(string); ok && out != nil {

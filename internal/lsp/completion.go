@@ -192,11 +192,13 @@ func sourceName(f *compiler.File, o types.Object, name string) string {
 func callSource(f *compiler.File, c *ast.CallExpr) *compiler.Function {
 	name := ""
 	pkg := f.PackagePath
+	var recv ast.Expr
 	switch x := c.Fun.(type) {
 	case *ast.Ident:
 		name = x.Name
 	case *ast.SelectorExpr:
 		name = x.Sel.Name
+		recv = x.X
 		if id, ok := x.X.(*ast.Ident); ok {
 			if p := f.ImportNames[id.Name]; p != "" {
 				pkg = p
@@ -204,6 +206,25 @@ func callSource(f *compiler.File, c *ast.CallExpr) *compiler.Function {
 		}
 	}
 	name = strings.TrimPrefix(name, "Goo_")
+	if recv != nil {
+		// Method calls are keyed by receiver type in the engine table, so
+		// resolve the receiver's checked type instead of guessing the
+		// package from the selector.
+		if f.Engine.Functions[pkg+"."+name] == nil && f.Info != nil {
+			if t := f.Info.TypeOf(recv); t != nil {
+				if p, ok := t.(*types.Pointer); ok {
+					t = p.Elem()
+				}
+				if n, ok := types.Unalias(t).(*types.Named); ok {
+					if obj := n.Obj(); obj != nil && obj.Pkg() != nil {
+						if fn := f.Engine.Functions[obj.Pkg().Path()+"."+obj.Name()+"."+name]; fn != nil {
+							return fn
+						}
+					}
+				}
+			}
+		}
+	}
 	return f.Engine.Functions[pkg+"."+name]
 }
 func completionItem(name, insert, detail string, kind int, ctx *completionContext) any {
@@ -315,9 +336,15 @@ func (s *Server) completionFile(uri string) *compiler.File {
 	if out := s.output(uri); out != nil {
 		return out.File
 	}
+	name := Path(uri)
 	for _, out := range s.Outputs {
-		for name, file := range out.File.Engine.CheckedFiles {
-			if samePath(name, Path(uri)) {
+		if file := out.File.Engine.CheckedFiles[name]; file != nil {
+			return file
+		}
+	}
+	for _, out := range s.Outputs {
+		for n, file := range out.File.Engine.CheckedFiles {
+			if samePath(n, name) {
 				return file
 			}
 		}

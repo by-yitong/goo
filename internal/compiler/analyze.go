@@ -206,7 +206,7 @@ func (e *Engine) AnalyzeContext(ctx context.Context, dir string, base map[string
 		for _, name := range names {
 			fingerprint += name + out.Files[name].Generated
 		}
-		stable := round >= 2 && fingerprint == previous
+		stable := round >= 1 && fingerprint == previous
 		previous = fingerprint
 		if round == 5 || stable {
 			for _, pkg := range pkgs {
