@@ -47,6 +47,59 @@ func compile(t *testing.T, files map[string]string) (string, string, error) {
 	out, err := cmd.CombinedOutput()
 	return dir, string(out), err
 }
+func TestPublicVarConst(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/test\n\ngo 1.27\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{"lib/lib.goo": `package lib
+pub var 计数 int = 1
+pub const 限额 = 100
+pub func 取值() int {
+	var 计数 int = 99
+	return 计数
+}
+`, "main.goo": `package main
+import("fmt";"example.com/test/lib")
+func main(){fmt.Println(lib.计数, lib.限额, lib.取值());lib.计数 = 5;fmt.Println(lib.计数)}
+`}
+	for name, src := range files {
+		p := filepath.Join(dir, name)
+		os.MkdirAll(filepath.Dir(p), 0755)
+		os.WriteFile(p, []byte(src), 0644)
+	}
+	p, err := project.Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Errors) > 0 {
+		t.Fatalf("compile errors: %v", r.Errors)
+	}
+	var generated string
+	for _, f := range r.Files {
+		generated += f.Generated + "\n"
+	}
+	for _, want := range []string{"var Goo_计数 int = 1", "const Goo_限额 = 100", "var 计数 int = 99"} {
+		if !strings.Contains(generated, want) {
+			t.Fatalf("missing %q:\n%s", want, generated)
+		}
+	}
+	overlay, err := p.Overlay(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "run", "-overlay", overlay, ".")
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil || string(out) != "1 100 99\n5\n" {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
 func TestPublicType(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/test\n\ngo 1.27\n"), 0644); err != nil {
@@ -59,7 +112,7 @@ pub func 新建工具({名字 string}) 工具 { return 工具{名字: 名字} }
 pub func (t 工具) 问好({称呼 string="你好"}) string { return 称呼 + "," + t.名字 }
 `, "main.goo": `package main
 import("fmt";"example.com/test/lib")
-func main(){t:=lib.新建工具(名字: "阿伟");fmt.Println(t.问好());f:=t.问好;fmt.Println(f("嗨"))}
+func main(){t:=lib.工具{名字: "阿伟"};fmt.Println(t.名字, t.问好());f:=t.问好;fmt.Println(f("嗨"))}
 `}
 	for name, src := range files {
 		p := filepath.Join(dir, name)
@@ -84,6 +137,15 @@ func main(){t:=lib.新建工具(名字: "阿伟");fmt.Println(t.问好());f:=t.�
 	if !strings.Contains(generated, "type Goo_工具 struct") {
 		t.Fatalf("public type not exported as Goo_工具:\n%s", generated)
 	}
+	if !strings.Contains(generated, "Goo_名字 string") {
+		t.Fatalf("public type field not exported as Goo_名字:\n%s", generated)
+	}
+	if !strings.Contains(generated, "Goo_工具{Goo_名字:") {
+		t.Fatalf("struct literal keys not renamed to Goo_名字:\n%s", generated)
+	}
+	if !strings.Contains(generated, "t.Goo_名字") {
+		t.Fatalf("field access not renamed to Goo_名字:\n%s", generated)
+	}
 	if !strings.Contains(generated, "func (t Goo_工具) Goo_问好") {
 		t.Fatalf("method receiver not renamed to Goo_工具:\n%s", generated)
 	}
@@ -100,7 +162,7 @@ func main(){t:=lib.新建工具(名字: "阿伟");fmt.Println(t.问好());f:=t.�
 	cmd := exec.Command("go", "run", "-overlay", overlay, ".")
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
-	if err != nil || string(out) != "你好,阿伟\n嗨,阿伟\n" {
+	if err != nil || string(out) != "阿伟 你好,阿伟\n嗨,阿伟\n" {
 		t.Fatalf("%v\n%s", err, out)
 	}
 }

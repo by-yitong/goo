@@ -91,16 +91,25 @@ func TestImportPathCompletions(t *testing.T) {
 }
 
 func TestPublicTypeCompletions(t *testing.T) {
-	lib := "package utils\npub type 工具 struct{ 名字 string }\npub func 新建工具({名字 string}) 工具 { return 工具{名字: 名字} }\npub func (t 工具) 问好({称呼 string = \"你好\"}) string { return 称呼 + \",\" + t.名字 }\n"
+	lib := "package utils\npub type 工具 struct{ 名字 string }\npub var 计数 int = 1\npub const 限额 = 100\npub func 新建工具({名字 string}) 工具 { return 工具{名字: 名字} }\npub func (t 工具) 问好({称呼 string = \"你好\"}) string { return 称呼 + \",\" + t.名字 }\n"
 	main := "package main\nimport \"example.com/pubtype/utils\"\nfunc main(){\n t := utils.新建工具(名字: \"阿伟\")\n t.问好(ch)\n}\n"
 	s, uris := testServer(t, "example.com/pubtype", map[string]string{
 		"utils/utils.goo": lib,
 		"main.goo":        main,
 	})
-	// The exported type appears under its source name, not Goo_工具.
+	// The exported type appears under its source name, not Goo_工具, and
+	// the exported variable and constant complete the same way.
 	at := strings.Index(main, "utils.") + len("utils.")
 	ctx := s.sourceCompletions(uris["main.goo"], sourcemap.At(main, at))
 	findLabel(t, ctx, "工具")
+	findLabel(t, ctx, "计数")
+	findLabel(t, ctx, "限额")
+	// The exported type's field completes under its source name, not
+	// Goo_名字.
+	at = strings.Index(main, "t.问好") + len("t.")
+	ctx = s.sourceCompletions(uris["main.goo"], sourcemap.At(main, at))
+	findLabel(t, ctx, "名字")
+	findLabel(t, ctx, "问好")
 	// A method on the exported type offers its named arguments. The engine
 	// table keys methods by the generated receiver name (Goo_工具), because
 	// that is the name type information carries.

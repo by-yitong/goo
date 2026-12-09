@@ -60,30 +60,35 @@ func Format(source string) (string, error) {
 					x.Name = ast.NewIdent(id.Name)
 				}
 			case *ast.GenDecl:
-				if x.Tok != token.TYPE {
-					break
-				}
-				var first *ast.TypeSpec
+				keyword := x.Tok.String()
+				var first *ast.Ident
 				for _, spec := range x.Specs {
-					if ts, ok := spec.(*ast.TypeSpec); ok {
-						if _, pub := ext.PublicTypes[ts]; pub {
-							first = ts
-							break
+					switch spec := spec.(type) {
+					case *ast.TypeSpec:
+						if _, pub := ext.PublicTypes[spec]; pub && first == nil {
+							first = spec.Name
 						}
+					case *ast.ValueSpec:
+						if _, pub := ext.PublicVars[spec]; pub && first == nil && len(spec.Names) > 0 {
+							first = spec.Names[0]
+						}
+					}
+					if first != nil {
+						break
 					}
 				}
 				if first == nil {
 					break
 				}
-				id := placeholder("pub type " + first.Name.Name)
+				id := placeholder("pub " + keyword + " " + first.Name)
 				if x.Lparen.IsValid() {
-					// The printer renders a group as "type (\n\t<name> ...".
-					replacements["type (\n\t"+id.Name] = "pub type (\n\t" + first.Name.Name
+					// The printer renders a group as "<keyword> (\n\t<name> ...".
+					replacements[keyword+" (\n\t"+id.Name] = "pub " + keyword + " (\n\t" + first.Name
 				} else {
-					replacements["type "+id.Name] = "pub type " + first.Name.Name
+					replacements[keyword+" "+id.Name] = "pub " + keyword + " " + first.Name
 				}
 				delete(replacements, id.Name)
-				first.Name = ast.NewIdent(id.Name)
+				first.Name = id.Name
 			case *ast.FuncType:
 				if x.Params == nil {
 					break

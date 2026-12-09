@@ -62,6 +62,7 @@ type Engine struct {
 	CheckedFiles map[string]*File
 	Inputs       map[string]Input
 	Public       map[string]map[string]string
+	PublicFields map[string]map[string]string
 	Functions    map[string]*Function
 	Types        map[string]types.Type
 	Objects      map[string]types.Object
@@ -77,7 +78,7 @@ type Function struct {
 }
 
 func New(runtimePath string, inputs []Input) *Engine {
-	e := &Engine{CheckedFiles: map[string]*File{}, Defaults: map[string]string{}, RuntimePath: runtimePath, Inputs: map[string]Input{}, Public: map[string]map[string]string{}, Functions: map[string]*Function{}, Imported: map[string]*types.Package{}, Types: map[string]types.Type{}, Objects: map[string]types.Object{}, Signatures: map[string]*Signature{}}
+	e := &Engine{CheckedFiles: map[string]*File{}, Defaults: map[string]string{}, RuntimePath: runtimePath, Inputs: map[string]Input{}, Public: map[string]map[string]string{}, PublicFields: map[string]map[string]string{}, Functions: map[string]*Function{}, Imported: map[string]*types.Package{}, Types: map[string]types.Type{}, Objects: map[string]types.Object{}, Signatures: map[string]*Signature{}}
 	for _, in := range inputs {
 		e.Inputs[filepath.Clean(in.Name)] = in
 		f, _ := e.Parse(token.NewFileSet(), in)
@@ -102,6 +103,26 @@ func New(runtimePath string, inputs []Input) *Engine {
 			name := ts.Name.Name
 			gen := ExportName(name)
 			e.Public[in.PackagePath][name] = gen
+			// A public type exports all of its fields. Record the
+			// generated field name so the LSP can map it back to the
+			// source name in completions, hover and diagnostics.
+			if e.PublicFields[in.PackagePath] == nil {
+				e.PublicFields[in.PackagePath] = map[string]string{}
+			}
+			if st, ok := ts.Type.(*ast.StructType); ok {
+				for _, field := range st.Fields.List {
+					for _, fname := range field.Names {
+						e.PublicFields[in.PackagePath][ExportName(fname.Name)] = fname.Name
+					}
+				}
+			}
+		}
+		// Exported variables and constants use the same rule. A ValueSpec
+		// can declare several names; all of them are public.
+		for vs := range f.Ext.PublicVars {
+			for _, name := range vs.Names {
+				e.Public[in.PackagePath][name.Name] = ExportName(name.Name)
+			}
 		}
 		for _, decl := range f.AST.Decls {
 			if d, ok := decl.(*ast.FuncDecl); ok {

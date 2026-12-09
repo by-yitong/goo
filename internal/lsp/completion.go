@@ -173,6 +173,13 @@ func sourceName(f *compiler.File, o types.Object, name string) string {
 	if o.Pkg() == nil {
 		return name
 	}
+	// A field of a public struct type was renamed to its generated name;
+	// map it back so completions show the source name.
+	if v, ok := o.(*types.Var); ok && v.IsField() {
+		if original, ok := f.Engine.PublicFields[o.Pkg().Path()][name]; ok {
+			return original
+		}
+	}
 	for original, generated := range f.Engine.Public[o.Pkg().Path()] {
 		if generated == name {
 			return original

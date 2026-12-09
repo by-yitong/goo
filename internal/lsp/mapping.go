@@ -27,9 +27,17 @@ func (s *Server) originalNames(value string) string {
 		}
 		// Engine.Public is the original-to-generated map for both public
 		// functions and public types; it covers type names, which have no
-		// entry in Engine.Functions.
+		// entry in Engine.Functions. PublicFields maps generated field
+		// names of public struct types back to their source names.
 		for _, pub := range out.File.Engine.Public {
 			for original, generated := range pub {
+				if generated != original {
+					names[generated] = original
+				}
+			}
+		}
+		for _, fields := range out.File.Engine.PublicFields {
+			for generated, original := range fields {
 				if generated != original {
 					names[generated] = original
 				}

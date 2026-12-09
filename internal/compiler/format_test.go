@@ -5,6 +5,35 @@ import (
 	"testing"
 )
 
+func TestFormatPublicVarConst(t *testing.T) {
+	source := `package lib
+pub var 计数 int = 1
+pub const 限额 = 100
+pub var (
+	甲 int
+	乙 string
+)
+pub const (
+	丙 = 1
+	丁 = 2
+)
+var 私有 int
+`
+	out, err := Format(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, piece := range []string{"pub var 计数 int = 1", "pub const 限额 = 100", "pub var (", "pub const (", "var 私有 int"} {
+		if !strings.Contains(out, piece) {
+			t.Errorf("missing %s\n%s", piece, out)
+		}
+	}
+	again, err := Format(out)
+	if err != nil || again != out {
+		t.Fatalf("not idempotent %v\n%s\n%s", err, out, again)
+	}
+}
+
 func TestFormatPublicType(t *testing.T) {
 	source := `package lib
 pub type 工具 struct{ 名字 string }

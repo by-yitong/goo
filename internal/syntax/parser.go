@@ -2933,8 +2933,16 @@ func (p *parser) parseDecl(sync map[token.Token]bool) ast.Decl {
 				}
 			}
 			return decl
+		case token.VAR, token.CONST:
+			decl := p.parseGenDecl(p.tok, p.parseValueSpec)
+			for _, spec := range decl.Specs {
+				if vs, ok := spec.(*ast.ValueSpec); ok {
+					p.ext.PublicVars[vs] = pos
+				}
+			}
+			return decl
 		default:
-			p.error(p.pos, "pub must precede func or type")
+			p.error(p.pos, "pub must precede func, type, var or const")
 			p.advance(sync)
 			return &ast.BadDecl{From: pos, To: p.pos}
 		}

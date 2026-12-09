@@ -43,8 +43,12 @@ func (s *Server) mapDocumentSymbols(value any, out *compiler.Output) {
 			}
 			record(n.Name, start, n.End())
 		case *ast.ValueSpec:
+			start := n.Pos()
+			if pub, ok := ext.PublicVars[n]; ok {
+				start = pub
+			}
 			for _, id := range n.Names {
-				record(id, n.Pos(), n.End())
+				record(id, start, n.End())
 			}
 		case *ast.Field:
 			for _, id := range n.Names {

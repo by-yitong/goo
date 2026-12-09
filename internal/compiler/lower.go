@@ -10,6 +10,7 @@ import (
 )
 
 func (f *File) Lower() {
+	f.lowerStructLiteralKeys()
 	f.lowerNames()
 	for _, d := range f.Declarations {
 		if _, pub := f.Ext.Public[d]; pub {
@@ -22,13 +23,31 @@ func (f *File) Lower() {
 	// with an uppercase G), so a second rename is a no-op.
 	for _, decl := range f.AST.Decls {
 		g, ok := decl.(*ast.GenDecl)
-		if !ok || g.Tok != token.TYPE {
+		if !ok {
 			continue
 		}
 		for _, spec := range g.Specs {
-			if ts, ok := spec.(*ast.TypeSpec); ok {
-				if _, pub := f.Ext.PublicTypes[ts]; pub {
-					ts.Name.Name = ExportName(ts.Name.Name)
+			switch spec := spec.(type) {
+			case *ast.TypeSpec:
+				if _, pub := f.Ext.PublicTypes[spec]; pub {
+					spec.Name.Name = ExportName(spec.Name.Name)
+					// A public type exports all of its fields, so they are
+					// addressable from other packages. There is no
+					// per-field marker; a field that must stay private has
+					// no syntax yet.
+					if st, ok := spec.Type.(*ast.StructType); ok {
+						for _, field := range st.Fields.List {
+							for _, name := range field.Names {
+								name.Name = ExportName(name.Name)
+							}
+						}
+					}
+				}
+			case *ast.ValueSpec:
+				if _, pub := f.Ext.PublicVars[spec]; pub {
+					for _, name := range spec.Names {
+						name.Name = ExportName(name.Name)
+					}
 				}
 			}
 		}
@@ -138,6 +157,89 @@ func isJSON(t types.Type) bool {
 	n, ok := types.Unalias(t).(*types.Named)
 	return ok && n.Obj().Name() == "Json" && n.Obj().Pkg() != nil && strings.HasSuffix(n.Obj().Pkg().Path(), "/gooruntime")
 }
+
+// isPublicType reports whether the named type is a public Goo type, by
+// checking whether its generated name appears as a value in the package's
+// Public map. The object carries the generated name, so the map is searched
+// by value.
+func (f *File) isPublicType(obj *types.TypeName) bool {
+	if obj == nil || obj.Pkg() == nil {
+		return false
+	}
+	for _, gen := range f.Engine.Public[obj.Pkg().Path()] {
+		if gen == obj.Name() {
+			return true
+		}
+	}
+	return false
+}
+// lowerStructLiteralKeys renames the field keys of composite literals whose
+// type is a public struct type. It runs before lowerNames, while the type
+// name is still the original, so the public status can be read off the
+// Public map directly. Map and slice literals are skipped: their type is a
+// MapType or ArrayType, never a named type.
+func (f *File) lowerStructLiteralKeys() {
+	dots := []string{}
+	for _, im := range f.AST.Imports {
+		if im.Name != nil && im.Name.Name == "." {
+			if p, err := strconv.Unquote(im.Path.Value); err == nil {
+				dots = append(dots, p)
+			}
+		}
+	}
+	isPublicType := func(pkgPath, typeName string) bool {
+		if pkgPath == "" {
+			if f.Public[typeName] != "" {
+				return true
+			}
+			for _, dot := range dots {
+				if f.Engine.Public[dot][typeName] != "" {
+					return true
+				}
+			}
+			return false
+		}
+		return f.Engine.Public[pkgPath][typeName] != ""
+	}
+	ast.Inspect(f.AST, func(n ast.Node) bool {
+		lit, ok := n.(*ast.CompositeLit)
+		if !ok || lit.Type == nil {
+			return true
+		}
+		typ := lit.Type
+		var pkgPath, typeName string
+		for {
+			switch t := typ.(type) {
+			case *ast.Ident:
+				typeName = t.Name
+			case *ast.SelectorExpr:
+				if id, ok := t.X.(*ast.Ident); ok {
+					pkgPath = f.ImportNames[id.Name]
+				}
+				typeName = t.Sel.Name
+			case *ast.IndexExpr:
+				typ = t.X
+				continue
+			case *ast.IndexListExpr:
+				typ = t.X
+				continue
+			}
+			break
+		}
+		if typeName == "" || !isPublicType(pkgPath, typeName) {
+			return true
+		}
+		for _, elt := range lit.Elts {
+			if kv, ok := elt.(*ast.KeyValueExpr); ok {
+				if id, ok := kv.Key.(*ast.Ident); ok {
+					id.Name = ExportName(id.Name)
+				}
+			}
+		}
+		return true
+	})
+}
+
 func (f *File) lowerNames() {
 	// Resolve ordinary Go lexical bindings before applying public-name translation.
 	// Original declaration objects from the previous round also identify method values.
@@ -186,6 +288,24 @@ func (f *File) lowerNames() {
 							return true
 						}
 					}
+					// Field of a public struct type. The field was renamed
+					// in the declaration, so rename the access too. The
+					// generated name is checked against the struct's direct
+					// fields: a promoted field belongs to the embedded type,
+					// whose own public status decides it, so it is left
+					// alone here.
+					if f.isPublicType(n.Obj()) {
+						if st, ok := n.Underlying().(*types.Struct); ok {
+							if gen := ExportName(id.Name); gen != id.Name {
+								for i := 0; i < st.NumFields(); i++ {
+									if st.Field(i).Name() == gen {
+										id.Name = gen
+										return true
+									}
+								}
+							}
+						}
+					}
 				}
 			}
 			if obj := f.Engine.Objects[f.key(id.Pos())]; obj != nil && obj.Pkg() != nil {
@@ -210,7 +330,11 @@ func (f *File) lowerNames() {
 			// Only rename an identifier that actually resolves to the
 			// public declaration. A local variable shadowing a public type
 			// (or a type parameter with the same name) has a different
-			// object kind or declaration node and is left alone.
+			// object kind or declaration node and is left alone. The same
+			// applies to a local var shadowing a public variable: its
+			// ValueSpec is not the public one, so it is skipped. A
+			// reference from another file has no object here at all and
+			// falls through to the package-wide Public lookup below.
 			switch id.Obj.Kind {
 			case ast.Fun:
 				if _, ok := id.Obj.Decl.(*ast.FuncDecl); !ok {
@@ -218,6 +342,14 @@ func (f *File) lowerNames() {
 				}
 			case ast.Typ:
 				if _, ok := id.Obj.Decl.(*ast.TypeSpec); !ok {
+					return true
+				}
+			case ast.Var, ast.Con:
+				vs, ok := id.Obj.Decl.(*ast.ValueSpec)
+				if !ok {
+					return true
+				}
+				if _, pub := f.Ext.PublicVars[vs]; !pub {
 					return true
 				}
 			default:
