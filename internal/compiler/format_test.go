@@ -1,0 +1,55 @@
+package compiler
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestFormatGoo(t *testing.T) {
+	source := `package main
+pub func 绘制(x int,{颜色 string="black"}){println(x,颜色)}
+func get()(int,error){return 1,nil}
+func main(){f:=(){println("lambda")};f(); data:={"x":[1,null]};_ = data; x:=get() catch(e){if e!=nil{yield 2};panic(e)};绘制(x,颜色:"red")}
+`
+	out, err := Format(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, piece := range []string{"pub func 绘制", "{颜色 string = \"black\"}", "catch (e)", "yield 2", "() {", "颜色: \"red\""} {
+		if !strings.Contains(out, piece) {
+			t.Errorf("missing %s\n%s", piece, out)
+		}
+	}
+	again, err := Format(out)
+	if err != nil || again != out {
+		t.Fatalf("not idempotent %v\n%s\n%s", err, out, again)
+	}
+}
+
+func TestFormatCommentsAndMethods(t *testing.T) {
+	source := `//go:build windows
+
+// Package main keeps its docs.
+package main
+
+type Tool struct{}
+// 绘制 docs.
+pub func(t Tool) 绘制({x int=1}) {
+ // body comment
+ println(x) // end comment
+}
+`
+	out, err := Format(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, piece := range []string{"//go:build windows", "// Package main keeps its docs.", "// 绘制 docs.", "// body comment", "// end comment", "pub func (t Tool) 绘制"} {
+		if !strings.Contains(out, piece) {
+			t.Errorf("missing %s\n%s", piece, out)
+		}
+	}
+	again, err := Format(out)
+	if err != nil || again != out {
+		t.Fatalf("not stable: %v\n%s\n%s", err, out, again)
+	}
+}

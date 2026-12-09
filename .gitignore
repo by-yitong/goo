@@ -1,0 +1,7 @@
+/bin/
+*.exe
+node_modules/
+vscode-goo/out/
+*.vsix
+*_goo_gen.go
+.goo/

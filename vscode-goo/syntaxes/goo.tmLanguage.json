@@ -1,0 +1,16 @@
+{
+  "scopeName": "source.goo",
+  "patterns": [
+    {
+      "name": "keyword.control.goo",
+      "match": "\\b(pub|catch|yield)\\b"
+    },
+    {
+      "name": "keyword.operator.error.goo",
+      "match": "\\?"
+    },
+    {
+      "include": "source.go"
+    }
+  ]
+}

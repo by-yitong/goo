@@ -1,0 +1,6 @@
+src/**
+tsconfig.json
+**/*.map
+**/*.ts
+package-lock.json
+test/**

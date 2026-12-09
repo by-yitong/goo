@@ -1,0 +1,8 @@
+{
+  "scopeName": "source.goo.go",
+  "patterns": [
+    {
+      "include": "source.go"
+    }
+  ]
+}

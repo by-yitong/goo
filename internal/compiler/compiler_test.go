@@ -1,0 +1,119 @@
+package compiler_test
+
+import (
+	"goo/internal/project"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func compile(t *testing.T, files map[string]string) (string, string, error) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/test\n\ngo 1.27\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for name, src := range files {
+		p := filepath.Join(dir, name)
+		os.MkdirAll(filepath.Dir(p), 0755)
+		os.WriteFile(p, []byte(src), 0644)
+	}
+	p, err := project.Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.Compile()
+	if err != nil {
+		return dir, "", err
+	}
+	var messages []string
+	for _, e := range r.Errors {
+		messages = append(messages, e.Error())
+	}
+	if len(messages) > 0 {
+		for name, f := range r.Files {
+			t.Log(name + "\n" + f.Generated)
+		}
+		return dir, strings.Join(messages, "\n"), nil
+	}
+	overlay, err := p.Overlay(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "run", "-overlay", overlay, ".")
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return dir, string(out), err
+}
+func TestNamedAndLambda(t *testing.T) {
+	_, out, err := compile(t, map[string]string{"main.goo": `package main
+import "fmt"
+func draw(x int, y int, {width int=1,color string="black"}) {fmt.Printf("%d,%d %d %s\n",x,y,width,color)}
+func Column(content func()) {content()}
+func main(){draw(10,20,color:"red");f:=() {fmt.Println("lambda")};f();Column(){fmt.Println("block")}}
+`})
+	if err != nil || out != "10,20 1 red\nlambda\nblock\n" {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+func TestCatchYieldAndTry(t *testing.T) {
+	_, out, err := compile(t, map[string]string{"main.goo": `package main
+import("fmt";"errors")
+func fetch(ok bool)(string,error){if !ok{return "",errors.New("failed")};return "live",nil}
+func work(ok bool)(string,error){defer fmt.Print("defer ");v:=fetch(ok) catch(err){if err!=nil{yield "cache"};return "",err};return v,nil}
+func propagate()(string,error){v:=fetch(false)?;return v,nil}
+func main(){v,e:=work(false);fmt.Println(v,e);_,e=propagate();fmt.Println(e)}
+`})
+	if err != nil || out != "defer cache <nil>\nfailed\n" {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+func TestPublicAndDot(t *testing.T) {
+	_, out, err := compile(t, map[string]string{"lib/lib.goo": `package other
+pub func 问好({名字 string="goo"}) string{return "你好,"+名字}
+func 私有(){}
+`, "main.goo": `package main
+import("fmt";. "example.com/test/lib")
+func main(){fmt.Println(问好());fmt.Println(other.问好(名字:"世界"))}
+`})
+	if err != nil || out != "你好,goo\n你好,世界\n" {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+func TestJSON(t *testing.T) {
+	_, out, err := compile(t, map[string]string{"main.goo": `package main
+import "fmt"
+func main(){data:={"name":"goo","tags":["go","ui"],"extra":null};fmt.Println(data["name"]);fmt.Println(data["tags"][0]);fmt.Println(data["extra"].IsNull(),data["missing"].Exists())}
+`})
+	if err != nil || out != "goo\ngo\ntrue false\n" {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+func TestRecoveryRetryAndMulti(t *testing.T) {
+	_, out, err := compile(t, map[string]string{"main.goo": `package main
+import("fmt";"errors")
+func fetch(ok bool)(string,error){if !ok{return "",errors.New("failed")};return "backup",nil}
+func multi()(int,string,error){return 7,"seven",nil}
+func work()(string,error){v:=fetch(false) catch(err){backup:=fetch(true)?;yield backup};n,s:=multi()?;return fmt.Sprintf("%s %d %s",v,n,s),nil}
+func main(){v,e:=work();fmt.Println(v,e)}
+`})
+	if err != nil || out != "backup 7 seven\n" && out != "backup 7 seven <nil>\n" {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+func TestGoSemantics(t *testing.T) {
+	_, out, err := compile(t, map[string]string{"main.goo": `package main
+import "fmt"
+type Point struct {X,Y int}
+pub func 问好()string{return "function"}
+func local(){问好:="local";fmt.Println(问好)}
+func main(){points:=[]Point{{1,2},{3,4}};fmt.Println(points[1].X);local();fmt.Println(问好());var Json=7;fmt.Println(Json)}
+`})
+	if err != nil || out != "3\nlocal\nfunction\n7\n" {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}

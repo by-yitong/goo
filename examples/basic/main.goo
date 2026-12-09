@@ -1,0 +1,41 @@
+package main
+
+import "fmt"
+import "errors"
+import "utils"
+
+pub func 绘制线条(x int, y int, {width int = 1, color string = "black"}) {
+    fmt.Printf("(%d,%d) width=%d color=%s\n", x, y, width, color)
+}
+
+func Column(content func()) { content() }
+
+func 获取数据(ok bool) (string, error) {
+    if !ok { return "", errors.New("请求失败") }
+    return "实时数据", nil
+}
+
+func 演示() (string, error) {
+    res := 获取数据(false) catch (err) {
+        fmt.Println(err)
+        backup := 获取数据(true)?
+        yield backup
+    }
+    return res, nil
+}
+
+func main() {
+    绘制线条(10, 20, color: "red")
+    Column() {
+        fmt.Println("尾随块")
+    }
+    task := () { fmt.Println("匿名函数") }
+    task()
+    data := {"name": "goo", "tags": ["go", "ui"], "extra": null}
+    fmt.Println(data["name"], data["tags"][0])
+    value, err := 演示()
+    fmt.Println(value, err)
+
+    utils
+}
+

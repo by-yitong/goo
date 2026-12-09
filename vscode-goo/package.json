@@ -1,0 +1,82 @@
+{
+  "name": "goo",
+  "displayName": "Goo",
+  "description": "Go syntax enhancements with gopls integration",
+  "version": "0.2.2",
+  "publisher": "goo",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "main": "./out/extension.js",
+  "activationEvents": [
+    "onLanguage:goo",
+    "onLanguage:go",
+    "workspaceContains:**/*.goo"
+  ],
+  "scripts": {
+    "compile": "tsc -p ./",
+    "vscode:prepublish": "npm run compile",
+    "package": "vsce package --target win32-x64 --allow-missing-repository --skip-license --out ../bin/goo-0.2.2-win32-x64.vsix",
+    "test:editor": "npm run compile && node test/run.cjs"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "goo",
+        "aliases": [
+          "Goo"
+        ],
+        "extensions": [
+          ".goo"
+        ],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "goo-go",
+        "aliases": [
+          "Go (Goo project)"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "goo",
+        "scopeName": "source.goo",
+        "path": "./syntaxes/goo.tmLanguage.json"
+      },
+      {
+        "language": "goo-go",
+        "scopeName": "source.goo.go",
+        "path": "./syntaxes/go.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Goo",
+      "properties": {
+        "goo.serverPath": {
+          "type": "string",
+          "default": "",
+          "description": "Goo executable; empty uses the bundled server or goo from PATH."
+        },
+        "goo.goplsPath": {
+          "type": "string",
+          "default": "",
+          "description": "gopls executable; empty uses gopls from PATH."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.95.0",
+    "@vscode/vsce": "^4.1.1",
+    "typescript": "^5.7.0"
+  }
+}
