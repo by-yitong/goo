@@ -25,6 +25,16 @@ func (s *Server) originalNames(value string) string {
 				}
 			}
 		}
+		// Engine.Public is the original-to-generated map for both public
+		// functions and public types; it covers type names, which have no
+		// entry in Engine.Functions.
+		for _, pub := range out.File.Engine.Public {
+			for original, generated := range pub {
+				if generated != original {
+					names[generated] = original
+				}
+			}
+		}
 	}
 	var b strings.Builder
 	for i := 0; i < len(value); {

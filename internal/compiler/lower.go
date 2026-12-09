@@ -16,6 +16,23 @@ func (f *File) Lower() {
 			d.Name.Name = ExportName(d.Name.Name)
 		}
 	}
+	// lowerNames already renames a type declaration's name through the
+	// object guard; do it explicitly too so the declaration is renamed even
+	// if the walk is skipped for it. ExportName is idempotent (Goo_ starts
+	// with an uppercase G), so a second rename is a no-op.
+	for _, decl := range f.AST.Decls {
+		g, ok := decl.(*ast.GenDecl)
+		if !ok || g.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range g.Specs {
+			if ts, ok := spec.(*ast.TypeSpec); ok {
+				if _, pub := f.Ext.PublicTypes[ts]; pub {
+					ts.Name.Name = ExportName(ts.Name.Name)
+				}
+			}
+		}
+	}
 	for field := range f.Ext.Named {
 		if field.Type == nil {
 			field.Type = ast.NewIdent("any")
@@ -190,10 +207,20 @@ func (f *File) lowerNames() {
 			return true
 		}
 		if id.Obj != nil {
-			if id.Obj.Kind != ast.Fun {
-				return true
-			}
-			if _, ok := id.Obj.Decl.(*ast.FuncDecl); !ok {
+			// Only rename an identifier that actually resolves to the
+			// public declaration. A local variable shadowing a public type
+			// (or a type parameter with the same name) has a different
+			// object kind or declaration node and is left alone.
+			switch id.Obj.Kind {
+			case ast.Fun:
+				if _, ok := id.Obj.Decl.(*ast.FuncDecl); !ok {
+					return true
+				}
+			case ast.Typ:
+				if _, ok := id.Obj.Decl.(*ast.TypeSpec); !ok {
+					return true
+				}
+			default:
 				return true
 			}
 		}

@@ -144,6 +144,19 @@ func requireLabel(t *testing.T, items []any, label string) {
 	}
 	t.Fatalf("missing completion %q: %#v", label, items)
 }
+func TestPublicTypeDefinition(t *testing.T) {
+	c := testClient(t)
+	utilsSource := "package utils\npub type 工具 struct{ 名字 string }\npub func 新建工具({名字 string}) 工具 { return 工具{名字: 名字} }\n"
+	utils := c.open("utils/utils.goo", utilsSource)
+	mainSource := "package main\nimport \"example.com/live/utils\"\nfunc main(){ _ = utils.工具{} }\n"
+	mainURI := c.open("main.goo", mainSource)
+	// Definition on the type use jumps back to the type declaration, with
+	// the name mapped back from Goo_工具.
+	pos := sourcemap.At(mainSource, strings.Index(mainSource, "utils.工具")+len("utils."))
+	id := c.send("textDocument/definition", map[string]any{"textDocument": map[string]any{"uri": mainURI}, "position": pos})
+	assertDefinitionSource(t, c.wait(id), utils, "工具", utilsSource)
+}
+
 func TestNewEmptyGooDocument(t *testing.T) {
 	c := testClient(t)
 	uri := c.open("utils/utils.goo", "")

@@ -2920,14 +2920,24 @@ func (p *parser) parseDecl(sync map[token.Token]bool) ast.Decl {
 	if p.tok == token.IDENT && p.lit == "pub" {
 		pos := p.pos
 		p.next()
-		if p.tok != token.FUNC {
-			p.error(p.pos, "pub must precede func")
+		switch p.tok {
+		case token.FUNC:
+			decl := p.parseFuncDecl()
+			p.ext.Public[decl] = pos
+			return decl
+		case token.TYPE:
+			decl := p.parseGenDecl(token.TYPE, p.parseTypeSpec)
+			for _, spec := range decl.Specs {
+				if ts, ok := spec.(*ast.TypeSpec); ok {
+					p.ext.PublicTypes[ts] = pos
+				}
+			}
+			return decl
+		default:
+			p.error(p.pos, "pub must precede func or type")
 			p.advance(sync)
 			return &ast.BadDecl{From: pos, To: p.pos}
 		}
-		decl := p.parseFuncDecl()
-		p.ext.Public[decl] = pos
-		return decl
 	}
 	var f parseSpecFunction
 	switch p.tok {

@@ -59,6 +59,31 @@ func Format(source string) (string, error) {
 					delete(replacements, id.Name)
 					x.Name = ast.NewIdent(id.Name)
 				}
+			case *ast.GenDecl:
+				if x.Tok != token.TYPE {
+					break
+				}
+				var first *ast.TypeSpec
+				for _, spec := range x.Specs {
+					if ts, ok := spec.(*ast.TypeSpec); ok {
+						if _, pub := ext.PublicTypes[ts]; pub {
+							first = ts
+							break
+						}
+					}
+				}
+				if first == nil {
+					break
+				}
+				id := placeholder("pub type " + first.Name.Name)
+				if x.Lparen.IsValid() {
+					// The printer renders a group as "type (\n\t<name> ...".
+					replacements["type (\n\t"+id.Name] = "pub type (\n\t" + first.Name.Name
+				} else {
+					replacements["type "+id.Name] = "pub type " + first.Name.Name
+				}
+				delete(replacements, id.Name)
+				first.Name = ast.NewIdent(id.Name)
 			case *ast.FuncType:
 				if x.Params == nil {
 					break

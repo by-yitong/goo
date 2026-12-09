@@ -5,6 +5,30 @@ import (
 	"testing"
 )
 
+func TestFormatPublicType(t *testing.T) {
+	source := `package lib
+pub type 工具 struct{ 名字 string }
+pub type (
+	助手 struct{ 值 int }
+	帮手 struct{}
+)
+type 内部 struct{}
+`
+	out, err := Format(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, piece := range []string{"pub type 工具 struct", "pub type (", "助手 struct", "帮手", "type 内部 struct"} {
+		if !strings.Contains(out, piece) {
+			t.Errorf("missing %s\n%s", piece, out)
+		}
+	}
+	again, err := Format(out)
+	if err != nil || again != out {
+		t.Fatalf("not idempotent %v\n%s\n%s", err, out, again)
+	}
+}
+
 func TestFormatGoo(t *testing.T) {
 	source := `package main
 pub func 绘制(x int,{颜色 string="black"}){println(x,颜色)}

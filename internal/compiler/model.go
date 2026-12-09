@@ -95,11 +95,26 @@ func New(runtimePath string, inputs []Input) *Engine {
 			gen := ExportName(name)
 			e.Public[in.PackagePath][name] = gen
 		}
+		// Exported types use the same Goo_ rule as functions: a Chinese
+		// first rune is neither upper nor lower case, so it can never be
+		// exported in Go without the prefix.
+		for ts := range f.Ext.PublicTypes {
+			name := ts.Name.Name
+			gen := ExportName(name)
+			e.Public[in.PackagePath][name] = gen
+		}
 		for _, decl := range f.AST.Decls {
 			if d, ok := decl.(*ast.FuncDecl); ok {
 				key := d.Name.Name
 				if d.Recv != nil {
-					key = receiverName(d.Recv.List[0].Type) + "." + key
+					recvName := receiverName(d.Recv.List[0].Type)
+					// Method lookups build the key from type information,
+					// which always uses the generated name, so key by the
+					// generated receiver name when the type is public.
+					if gen, ok := e.Public[in.PackagePath][recvName]; ok {
+						recvName = gen
+					}
+					key = recvName + "." + key
 				}
 				e.Functions[in.PackagePath+"."+key] = &Function{f, d, key}
 			}
