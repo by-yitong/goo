@@ -53,7 +53,8 @@ type Server struct {
 	Versions        map[string]int
 	ResolveURIs     map[string]string
 	RenameNames     map[string]string
-	// Native selects the native LSP backend (GOO_LSP_BACKEND=native).
+	// Native selects the native LSP backend (default; GOO_LSP_BACKEND=gopls
+	// opts back into the gopls proxy).
 	// Tests set it directly; start() also reads the environment.
 	Native        bool
 	NativeMethods map[string]bool
@@ -133,7 +134,9 @@ func (s *Server) start(params map[string]any) error {
 	}
 	params["initializationOptions"] = options
 	s.Root = root
-	if os.Getenv("GOO_LSP_BACKEND") == "native" {
+	// Default backend is native; GOO_LSP_BACKEND=gopls opts back into
+	// the gopls proxy. Native handlers fall back to gopls on failure.
+	if os.Getenv("GOO_LSP_BACKEND") != "gopls" {
 		s.Native = true
 	}
 	if err := s.refresh(); err != nil {

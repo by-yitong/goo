@@ -6,7 +6,7 @@
 // the fallback and as the backend for .go files.
 //
 // Backend selection is per server: GOO_LSP_BACKEND=gopls|native (default
-// gopls). GOO_LSP_NATIVE_METHODS optionally lists the methods answered
+// native; GOO_LSP_BACKEND=gopls opts back into the gopls proxy). GOO_LSP_NATIVE_METHODS optionally lists the methods answered
 // natively, comma-separated; unset means every registered native handler.
 // A native handler that returns false (or an error) falls back to gopls,
 // so a half-migrated method never breaks the editor: it just costs one
