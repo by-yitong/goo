@@ -16,11 +16,16 @@ package lsp
 
 import (
 	"go/ast"
+	"go/build"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"goo/internal/compiler"
 	"goo/internal/sourcemap"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,13 +52,34 @@ type refOcc struct {
 }
 
 // refIndex maps every object to its occurrences in .goo files. goOcc marks
-// objects that also occur in a module .go file; synthetic marks objects
-// with at least one .goo occurrence that cannot be mapped back to a source
-// identifier (a lowering-synthesised node).
+// objects that also occur in a module .go file, and goByObj records those
+// .go occurrences with ranges so references can return them; synthetic
+// marks objects with at least one .goo occurrence that cannot be mapped
+// back to a source identifier (a lowering-synthesised node). hier maps a
+// call-hierarchy item (uri + selection start) back to the object it was
+// built for, so incoming/outgoing calls can resolve items that point at
+// .go files, stdlib or builtins, where no .goo cursor position exists.
 type refIndex struct {
 	byObj     map[types.Object][]refOcc
 	goOcc     map[types.Object]bool
+	goByObj   map[types.Object][]refOcc
 	synthetic map[types.Object]bool
+	hier      map[string]types.Object
+}
+
+// originFunc maps an instantiated generic method back to the method it was
+// instantiated from, so a declaration and its uses share one index key.
+// go/types hands out a fresh *types.Func for a method selected on an
+// instantiated receiver (栈[int].长度 vs the declared 栈[T].长度); without
+// this, references, rename and callHierarchy split one method in two:
+// renaming from the declaration missed the uses, renaming from a use
+// declined for having no declaration. Plain and generic functions are
+// already single objects, and Origin is the identity for them.
+func originFunc(obj types.Object) types.Object {
+	if fn, ok := obj.(*types.Func); ok {
+		return fn.Origin()
+	}
+	return obj
 }
 
 // The index is cached per analysis. applyAnalysis replaces s.Outputs
@@ -88,7 +114,9 @@ func buildRefIndex(outputs map[string]*compiler.Output) *refIndex {
 	idx := &refIndex{
 		byObj:     map[types.Object][]refOcc{},
 		goOcc:     map[types.Object]bool{},
+		goByObj:   map[types.Object][]refOcc{},
 		synthetic: map[types.Object]bool{},
+		hier:      map[string]types.Object{},
 	}
 	names := make([]string, 0, len(outputs))
 	for name := range outputs {
@@ -139,6 +167,9 @@ func scanRefFile(idx *refIndex, f *compiler.File, uri string, isGo bool) {
 		if id == nil || obj == nil || !inTokenFile(f.Token, id.Pos()) {
 			return
 		}
+		// Generic methods: one index key for the declaration and every
+		// use, whatever the receiver was instantiated with.
+		obj = originFunc(obj)
 		if old, ok := byPos[id.Pos()]; ok {
 			if decl && !old.decl {
 				byPos[id.Pos()] = cand{obj, decl, id}
@@ -162,6 +193,12 @@ func scanRefFile(idx *refIndex, f *compiler.File, uri string, isGo bool) {
 	for _, c := range byPos {
 		if isGo {
 			idx.goOcc[c.obj] = true
+			// A .go occurrence is a real source position (the generated
+			// Goo_ spelling), so references can return it; rename still
+			// falls back to gopls whenever goOcc is set.
+			if rng, name, ok := sourceIdentRange(f, c.id.Pos()); ok {
+				idx.goByObj[c.obj] = append(idx.goByObj[c.obj], refOcc{uri: uri, rng: rng, name: name, decl: c.decl})
+			}
 			continue
 		}
 		rng, name, ok := sourceIdentRange(f, c.id.Pos())
@@ -240,7 +277,7 @@ func (s *Server) objectAtCursor(uri string, pos sourcemap.Position) (types.Objec
 			continue
 		}
 		if o := f.Engine.Objects[f.Name+":"+strconv.Itoa(start)]; o != nil {
-			return o, f
+			return originFunc(o), f
 		}
 	}
 	return nil, f
@@ -267,7 +304,7 @@ func nativeReferences(s *Server, m Message) (bool, error) {
 		return false, nil
 	}
 	idx := s.refIndex()
-	occs := idx.byObj[target]
+	occs := append(append([]refOcc{}, idx.byObj[target]...), idx.goByObj[target]...)
 	if len(occs) == 0 {
 		return false, nil
 	}
@@ -277,6 +314,18 @@ func nativeReferences(s *Server, m Message) (bool, error) {
 			includeDecl = v
 		}
 	}
+	// Deterministic order: the declaration first (as gopls reports it),
+	// then every other occurrence by file and position, .goo and .go alike.
+	sort.Slice(occs, func(i, j int) bool {
+		if occs[i].decl != occs[j].decl {
+			return occs[i].decl
+		}
+		if occs[i].uri != occs[j].uri {
+			return occs[i].uri < occs[j].uri
+		}
+		a, b := occs[i].rng.Start, occs[j].rng.Start
+		return a.Line < b.Line || a.Line == b.Line && a.Character < b.Character
+	})
 	locs := []any{}
 	for _, o := range occs {
 		if o.decl && !includeDecl {
@@ -463,6 +512,56 @@ func nativeWorkspaceSymbol(s *Server, m Message) (bool, error) {
 							kind = 11
 						}
 						add(name, kind, declRange(f, ts.Pos(), ts.End(), sel), pkgName)
+						// Struct fields and interface methods are
+						// symbols of the type, not of the package:
+						// they are searchable with the type as
+						// container, like gopls reports them.
+						typeName := name
+						fieldRange := func(field *ast.Field, fallback sourcemap.Range) sourcemap.Range {
+							return declRange(f, field.Pos(), field.End(), fallback)
+						}
+						if st, ok := ts.Type.(*ast.StructType); ok {
+							for _, field := range st.Fields.List {
+								if len(field.Names) == 0 {
+									// Embedded field: named by its
+									// type expression, as in
+									// documentSymbol.
+									typeSrc := strings.TrimSpace(f.Source[f.Token.Offset(field.Type.Pos()):f.Token.Offset(field.Type.End())])
+									typeRng := sourcemap.Range{Start: sourcemap.At(f.Source, f.Token.Offset(field.Type.Pos())), End: sourcemap.At(f.Source, f.Token.Offset(field.Type.End()))}
+									add(typeSrc, 8, fieldRange(field, typeRng), typeName)
+									continue
+								}
+								for _, id := range field.Names {
+									fname, ok := sourceIdentAt(f.Source, f.Token.Offset(id.Pos()))
+									if !ok {
+										continue
+									}
+									fsel, _, ok := sourceIdentRange(f, id.Pos())
+									if !ok {
+										continue
+									}
+									add(fname, 8, fieldRange(field, fsel), typeName)
+								}
+							}
+						}
+						if it, ok := ts.Type.(*ast.InterfaceType); ok {
+							for _, field := range it.Methods.List {
+								if _, ok := field.Type.(*ast.FuncType); !ok {
+									continue
+								}
+								for _, id := range field.Names {
+									mname, ok := sourceIdentAt(f.Source, f.Token.Offset(id.Pos()))
+									if !ok {
+										continue
+									}
+									msel, _, ok := sourceIdentRange(f, id.Pos())
+									if !ok {
+										continue
+									}
+									add(mname, 6, fieldRange(field, msel), typeName)
+								}
+							}
+						}
 					}
 				case token.VAR, token.CONST:
 					kind := 13
@@ -539,6 +638,244 @@ func hierarchyItem(f *compiler.File, uri string, d *ast.FuncDecl) (map[string]an
 	}, true
 }
 
+// hierKey identifies a call-hierarchy item the native side built, so
+// incoming/outgoing calls can resolve it back to its object even when the
+// item points at a .go file, stdlib or a builtin, where no .goo cursor
+// position exists to re-resolve from. The registry lives in the refIndex
+// and dies with the analysis it was built from, so a registered object is
+// always from the current analysis and compares equal with the objects
+// calleeObject hands out.
+func hierKey(uri string, sel sourcemap.Range) string {
+	return uri + "\x00" + strconv.Itoa(sel.Start.Line) + ":" + strconv.Itoa(sel.Start.Character)
+}
+
+// goDeclItem builds a CallHierarchyItem for a FuncDecl parsed from a plain
+// Go file (a module .go file or a stdlib file). The source is the file's
+// own text, so ranges come straight from its token file.
+func goDeclItem(src string, tf *token.File, d *ast.FuncDecl, uri string) (map[string]any, bool) {
+	start := tf.Offset(d.Name.Pos())
+	name, ok := sourceIdentAt(src, start)
+	if !ok {
+		return nil, false
+	}
+	sel := sourcemap.Range{Start: sourcemap.At(src, start), End: sourcemap.At(src, start+len(name))}
+	full := sourcemap.Range{Start: sourcemap.At(src, tf.Offset(d.Pos())), End: sourcemap.At(src, tf.Offset(d.End()))}
+	kind := 12
+	if d.Recv != nil {
+		kind = 6
+	}
+	return map[string]any{
+		"name": name, "kind": kind, "uri": uri,
+		"range": full, "selectionRange": sel,
+	}, true
+}
+
+// recvTypeNameOf is the receiver type name of a FuncDecl, unwrapping
+// pointers and generic instantiations.
+func recvTypeNameOf(d *ast.FuncDecl) string {
+	if d.Recv == nil || len(d.Recv.List) == 0 {
+		return ""
+	}
+	t := d.Recv.List[0].Type
+	for {
+		switch x := t.(type) {
+		case *ast.StarExpr:
+			t = x.X
+		case *ast.IndexExpr:
+			t = x.X
+		case *ast.IndexListExpr:
+			t = x.X
+		default:
+			if id, ok := t.(*ast.Ident); ok {
+				return id.Name
+			}
+			return ""
+		}
+	}
+}
+
+// recvTypeNameOfObj is the receiver's named type of a method object, or ""
+// for a plain function.
+func recvTypeNameOfObj(fn *types.Func) string {
+	sig, ok := fn.Type().(*types.Signature)
+	if !ok || sig.Recv() == nil {
+		return ""
+	}
+	t := sig.Recv().Type()
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	if n, ok := types.Unalias(t).(*types.Named); ok {
+		return n.Obj().Name()
+	}
+	return ""
+}
+
+// moduleGoDecl finds the FuncDecl of fn in a module .go file, matched by
+// object identity through the file's type info (the same analysis, so
+// pointers compare equal).
+func (s *Server) moduleGoDecl(fn *types.Func) (map[string]any, bool) {
+	var engine *compiler.Engine
+	for _, out := range s.Outputs {
+		if out != nil && out.File != nil && out.File.Engine != nil {
+			engine = out.File.Engine
+			break
+		}
+	}
+	if engine == nil {
+		return nil, false
+	}
+	for _, cf := range engine.CheckedFiles {
+		if cf == nil || cf.Info == nil || cf.AST == nil {
+			continue
+		}
+		for _, d := range cf.Declarations {
+			if d.Name.Name != fn.Name() {
+				continue
+			}
+			if cf.Info.ObjectOf(d.Name) != types.Object(fn) {
+				continue
+			}
+			if item, ok := goDeclItem(cf.Source, cf.Token, d, URI(cf.Name)); ok {
+				return item, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// stdlibDeclItem finds fn's declaration in the standard library by
+// package path, receiver and name, honouring build constraints for the
+// current platform. Positions are never trusted across analyses: external
+// packages are cached between check rounds, so an object position may
+// belong to an older FileSet. The name scan needs no positions at all.
+func stdlibDeclItem(fn *types.Func) (map[string]any, bool) {
+	if fn.Pkg() == nil {
+		return nil, false
+	}
+	dir := filepath.Join(runtime.GOROOT(), "src", filepath.FromSlash(fn.Pkg().Path()))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, false
+	}
+	recv := recvTypeNameOfObj(fn)
+	names := []string{}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		if ok, err := build.Default.MatchFile(dir, e.Name()); err != nil || !ok {
+			continue
+		}
+		names = append(names, e.Name())
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		src, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		fset := token.NewFileSet()
+		af, err := parser.ParseFile(fset, path, src, 0)
+		if err != nil || af == nil {
+			continue
+		}
+		tf := fset.File(af.Pos())
+		for _, decl := range af.Decls {
+			d, ok := decl.(*ast.FuncDecl)
+			if !ok || d.Name.Name != fn.Name() || recvTypeNameOf(d) != recv {
+				continue
+			}
+			if item, ok := goDeclItem(string(src), tf, d, URI(path)); ok {
+				return item, true
+			}
+		}
+	}
+	return nil, false
+}
+
+// builtinItem builds a CallHierarchyItem for a builtin from
+// $GOROOT/src/builtin/builtin.go, the same file gopls points at.
+func builtinItem(b *types.Builtin) (map[string]any, bool) {
+	path := filepath.Join(runtime.GOROOT(), "src", "builtin", "builtin.go")
+	src, err := os.ReadFile(path)
+	if err != nil {
+		return nil, false
+	}
+	fset := token.NewFileSet()
+	af, err := parser.ParseFile(fset, path, src, 0)
+	if err != nil || af == nil {
+		return nil, false
+	}
+	tf := fset.File(af.Pos())
+	for _, decl := range af.Decls {
+		d, ok := decl.(*ast.FuncDecl)
+		if !ok || d.Name.Name != b.Name() {
+			continue
+		}
+		if item, ok := goDeclItem(string(src), tf, d, URI(path)); ok {
+			return item, true
+		}
+	}
+	return nil, false
+}
+
+// hierarchyItemForObject builds a CallHierarchyItem for any function-like
+// object: a .goo declaration first, then a module .go declaration, then a
+// stdlib declaration, then a builtin. The item is registered in the
+// refIndex so hierarchyTarget can resolve it back later. A third-party
+// dependency has no source on hand and is left for gopls.
+func (s *Server) hierarchyItemForObject(obj types.Object) (map[string]any, bool) {
+	idx := s.refIndex()
+	register := func(item map[string]any) (map[string]any, bool) {
+		if item == nil {
+			return nil, false
+		}
+		sel := decodeRange(item["selectionRange"])
+		idx.hier[hierKey(text(item["uri"]), sel)] = obj
+		return item, true
+	}
+	switch o := obj.(type) {
+	case *types.Builtin:
+		item, ok := builtinItem(o)
+		if !ok {
+			return nil, false
+		}
+		return register(item)
+	case *types.Func:
+		fn := o
+		if decl, ok := idx.declOcc(fn); ok {
+			f := s.completionFile(decl.uri)
+			if f != nil {
+				off := sourcemap.Offset(f.Source, decl.rng.Start)
+				if item, ok := hierarchyItem(f, decl.uri, funcDeclAt(f, off)); ok {
+					return register(item)
+				}
+				// The declaration exists but its FuncDecl cannot be
+				// found (an interface method, a generated wrapper):
+				// answer with the name range.
+				kind := 12
+				if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
+					kind = 6
+				}
+				return register(map[string]any{
+					"name": decl.name, "kind": kind, "uri": decl.uri,
+					"range": decl.rng, "selectionRange": decl.rng,
+				})
+			}
+		}
+		if item, ok := s.moduleGoDecl(fn); ok {
+			return register(item)
+		}
+		if item, ok := stdlibDeclItem(fn); ok {
+			return register(item)
+		}
+		return nil, false
+	}
+	return nil, false
+}
+
 // calleeObject resolves a call's callee: a plain identifier, or the Sel of
 // a selector call. Anything else (a call result, a function variable, a
 // parenthesised call) has no single declaration to point at.
@@ -555,7 +892,106 @@ func (s *Server) calleeObject(f *compiler.File, c *ast.CallExpr) types.Object {
 	default:
 		return nil
 	}
-	return f.Engine.Objects[f.Name+":"+strconv.Itoa(f.Token.Offset(pos))]
+	obj := f.Engine.Objects[f.Name+":"+strconv.Itoa(f.Token.Offset(pos))]
+	if obj == nil {
+		return nil
+	}
+	if v, ok := obj.(*types.Var); ok {
+		// A call through a variable holding a function or method value:
+		// resolve the variable to what it was bound to.
+		if _, ok := v.Type().(*types.Signature); ok {
+			return s.resolveMethodValue(f, v)
+		}
+		return nil
+	}
+	return originFunc(obj)
+}
+
+// resolveMethodValue finds the function or method a local variable holds:
+// `f := t.方法`, `var f = t.方法` or `f = t.方法` in the same function
+// (or at package level). Chained bindings (`g := f`) are followed a few
+// steps. A parameter or anything else has no static target to point at.
+func (s *Server) resolveMethodValue(f *compiler.File, v *types.Var) *types.Func {
+	if f == nil || f.Info == nil || v == nil {
+		return nil
+	}
+	seen := map[types.Object]bool{}
+	cur := types.Object(v)
+	for depth := 0; depth < 4 && cur != nil && !seen[cur]; depth++ {
+		seen[cur] = true
+		next := s.methodValueBinding(f, cur)
+		if next == nil {
+			return nil
+		}
+		if fn, ok := next.(*types.Func); ok {
+			return fn
+		}
+		cur = next
+	}
+	return nil
+}
+
+// methodValueBinding finds the binding of v in its enclosing function (or
+// at package level) and returns the object the right-hand side denotes: a
+// *types.Func for a method or function value, a *types.Var for a chained
+// binding, or nil.
+func (s *Server) methodValueBinding(f *compiler.File, v types.Object) types.Object {
+	var scope ast.Node
+	for _, d := range f.Declarations {
+		if d.Body != nil && v.Pos() >= d.Pos() && v.Pos() < d.End() {
+			scope = d
+			break
+		}
+	}
+	if scope == nil {
+		scope = f.AST
+	}
+	var found types.Object
+	bind := func(lhs, rhs []ast.Expr) {
+		if found != nil {
+			return
+		}
+		for i, e := range lhs {
+			id, ok := e.(*ast.Ident)
+			if !ok || f.Info.ObjectOf(id) != v {
+				continue
+			}
+			if len(rhs) != len(lhs) {
+				continue // multi-value call or bare var: not this binding
+			}
+			switch r := rhs[i].(type) {
+			case *ast.SelectorExpr:
+				if sel, ok := f.Info.Selections[r]; ok && sel != nil {
+					found = sel.Obj()
+				} else {
+					found = f.Info.ObjectOf(r.Sel)
+				}
+			case *ast.Ident:
+				found = f.Info.ObjectOf(r)
+			}
+			return
+		}
+	}
+	ast.Inspect(scope, func(n ast.Node) bool {
+		if found != nil {
+			return false
+		}
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			bind(n.Lhs, n.Rhs)
+		case *ast.ValueSpec:
+			names := make([]ast.Expr, len(n.Names))
+			for i, id := range n.Names {
+				names[i] = id
+			}
+			bind(names, n.Values)
+		}
+		return true
+	})
+	if fn, ok := found.(*types.Func); ok {
+		return originFunc(fn)
+	}
+	return found
 }
 
 // callFunRange is the source range of the callee reference in a call:
@@ -597,59 +1033,86 @@ func enclosingFuncDecl(f *compiler.File, pos token.Pos) *ast.FuncDecl {
 }
 
 // hierarchyTarget resolves a client's CallHierarchyItem back to its
-// function object. Items from other backends (or for .go files) decline
-// so the request falls back to gopls.
-func (s *Server) hierarchyTarget(item map[string]any) (*types.Func, *compiler.File, refOcc, bool) {
+// function object. Items the native side built are found in the
+// per-analysis registry; .goo items also resolve through the cursor, and
+// builtin items through the universe lookup (the same object the type
+// checker hands out). Anything else declines so the request falls back
+// to gopls.
+func (s *Server) hierarchyTarget(item map[string]any) (types.Object, bool) {
+	uri := text(item["uri"])
+	sel := decodeRange(item["selectionRange"])
+	if obj, ok := s.refIndex().hier[hierKey(uri, sel)]; ok {
+		return obj, true
+	}
+	if strings.HasSuffix(uri, "/builtin/builtin.go") {
+		if b := types.Universe.Lookup(text(item["name"])); b != nil {
+			return b, true
+		}
+	}
+	if !strings.HasSuffix(uri, ".goo") {
+		return nil, false
+	}
+	obj, _ := s.objectAtCursor(uri, sel.Start)
+	if b, ok := obj.(*types.Builtin); ok {
+		return b, true
+	}
+	fn, ok := obj.(*types.Func)
+	if !ok {
+		return nil, false
+	}
+	if _, ok := s.refIndex().declOcc(fn); !ok {
+		return nil, false
+	}
+	return fn, true
+}
+
+// hierarchyDecl resolves a client's CallHierarchyItem back to the .goo
+// function declaration it names, for outgoingCalls: only .goo functions
+// have a body to scan for callees.
+func (s *Server) hierarchyDecl(item map[string]any) (*compiler.File, refOcc, bool) {
 	uri := text(item["uri"])
 	if !strings.HasSuffix(uri, ".goo") {
-		return nil, nil, refOcc{}, false
+		return nil, refOcc{}, false
 	}
 	sel := decodeRange(item["selectionRange"])
 	obj, f := s.objectAtCursor(uri, sel.Start)
 	fn, ok := obj.(*types.Func)
 	if !ok {
-		return nil, nil, refOcc{}, false
+		return nil, refOcc{}, false
 	}
 	decl, ok := s.refIndex().declOcc(fn)
 	if !ok {
-		return nil, nil, refOcc{}, false
+		return nil, refOcc{}, false
 	}
-	return fn, f, decl, true
+	return f, decl, true
 }
 
 func nativePrepareCallHierarchy(s *Server, m Message) (bool, error) {
 	params := obj(m["params"])
 	uri := text(obj(params["textDocument"])["uri"])
 	pos := decodePosition(params["position"])
-	obj, _ := s.objectAtCursor(uri, pos)
-	fn, ok := obj.(*types.Func)
-	if !ok {
+	obj, f := s.objectAtCursor(uri, pos)
+	if obj == nil {
 		return false, nil
 	}
-	decl, ok := s.refIndex().declOcc(fn)
-	if !ok {
-		return false, nil
-	}
-	f := s.completionFile(decl.uri)
-	if f == nil {
-		return false, nil
-	}
-	off := sourcemap.Offset(f.Source, decl.rng.Start)
-	item, ok := hierarchyItem(f, decl.uri, funcDeclAt(f, off))
-	if !ok {
-		// The declaration exists but its FuncDecl cannot be found (a
-		// generated wrapper, for example): answer with the name range.
-		kind := 12
-		if sig, ok := fn.Type().(*types.Signature); ok && sig.Recv() != nil {
-			kind = 6
-		}
-		item = map[string]any{
-			"name": decl.name, "kind": kind, "uri": decl.uri,
-			"range": decl.rng, "selectionRange": decl.rng,
+	target := obj
+	if v, ok := obj.(*types.Var); ok {
+		// The cursor is on a variable holding a function or method
+		// value: prepare on the function itself.
+		if _, ok := v.Type().(*types.Signature); ok {
+			if fn := s.resolveMethodValue(f, v); fn != nil {
+				target = fn
+			}
 		}
 	}
-	if detail := s.originalNames(types.ObjectString(fn, func(p *types.Package) string { return p.Name() })); detail != "" {
-		item["detail"] = detail
+	item, ok := s.hierarchyItemForObject(target)
+	if !ok {
+		return false, nil
+	}
+	if fn, ok := target.(*types.Func); ok {
+		if detail := s.originalNames(types.ObjectString(fn, func(p *types.Package) string { return p.Name() })); detail != "" {
+			item["detail"] = detail
+		}
 	}
 	if err := s.replyResult(m, []any{item}); err != nil {
 		return false, err
@@ -659,7 +1122,7 @@ func nativePrepareCallHierarchy(s *Server, m Message) (bool, error) {
 
 func nativeIncomingCalls(s *Server, m Message) (bool, error) {
 	params := obj(m["params"])
-	target, _, _, ok := s.hierarchyTarget(obj(params["item"]))
+	target, ok := s.hierarchyTarget(obj(params["item"]))
 	if !ok {
 		return false, nil
 	}
@@ -724,12 +1187,8 @@ func nativeIncomingCalls(s *Server, m Message) (bool, error) {
 
 func nativeOutgoingCalls(s *Server, m Message) (bool, error) {
 	params := obj(m["params"])
-	_, _, decl, ok := s.hierarchyTarget(obj(params["item"]))
+	f, decl, ok := s.hierarchyDecl(obj(params["item"]))
 	if !ok {
-		return false, nil
-	}
-	f := s.completionFile(decl.uri)
-	if f == nil {
 		return false, nil
 	}
 	off := sourcemap.Offset(f.Source, decl.rng.Start)
@@ -737,7 +1196,6 @@ func nativeOutgoingCalls(s *Server, m Message) (bool, error) {
 	if fnDecl == nil || fnDecl.Body == nil {
 		return false, nil
 	}
-	idx := s.refIndex()
 	toRanges := map[types.Object][]any{}
 	toItems := map[types.Object]map[string]any{}
 	ast.Inspect(fnDecl.Body, func(n ast.Node) bool {
@@ -745,14 +1203,14 @@ func nativeOutgoingCalls(s *Server, m Message) (bool, error) {
 		if !ok {
 			return true
 		}
-		callee, ok := s.calleeObject(f, c).(*types.Func)
-		if !ok {
+		callee := s.calleeObject(f, c)
+		if callee == nil {
 			return true
 		}
-		calleeDecl, ok := idx.declOcc(callee)
+		item, ok := s.hierarchyItemForObject(callee)
 		if !ok {
-			// Declared in a .go file or outside the module: the native
-			// path only reports .goo callees.
+			// No native item (a third-party callee, a dynamic call):
+			// skip this callee rather than the whole request.
 			return true
 		}
 		rng, ok := callFunRange(f, c)
@@ -761,22 +1219,6 @@ func nativeOutgoingCalls(s *Server, m Message) (bool, error) {
 		}
 		toRanges[callee] = append(toRanges[callee], rng)
 		if _, ok := toItems[callee]; !ok {
-			cf := s.completionFile(calleeDecl.uri)
-			if cf == nil {
-				return true
-			}
-			coff := sourcemap.Offset(cf.Source, calleeDecl.rng.Start)
-			item, ok := hierarchyItem(cf, calleeDecl.uri, funcDeclAt(cf, coff))
-			if !ok {
-				kind := 12
-				if sig, ok := callee.Type().(*types.Signature); ok && sig.Recv() != nil {
-					kind = 6
-				}
-				item = map[string]any{
-					"name": calleeDecl.name, "kind": kind, "uri": calleeDecl.uri,
-					"range": calleeDecl.rng, "selectionRange": calleeDecl.rng,
-				}
-			}
 			toItems[callee] = item
 		}
 		return true
