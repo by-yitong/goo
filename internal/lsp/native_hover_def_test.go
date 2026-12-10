@@ -149,7 +149,7 @@ func TestNativeHover(t *testing.T) {
 	dir, main, _, goName, src, _, goSrc := writeHoverDefFixture(t)
 	_ = dir
 	c := startNativeTestServer(t, dir)
-	defer c.close()
+	t.Cleanup(c.close)
 	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
 	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSrc}})
 
@@ -414,7 +414,7 @@ func startRound2(t *testing.T) (*nativeTestClient, string, string, string, strin
 	t.Helper()
 	dir, main, lib, goName, src, libSrc, goSrc := writeHoverDefRound2Fixture(t)
 	c := startNativeTestServer(t, dir)
-	defer c.close()
+	t.Cleanup(c.close)
 	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
 	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(lib), "languageId": "goo", "version": 1, "text": libSrc}})
 	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSrc}})

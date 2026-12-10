@@ -1101,7 +1101,17 @@ func nativePrepareCallHierarchy(s *Server, m Message) (bool, error) {
 	pos := decodePosition(params["position"])
 	obj, f := s.objectAtCursor(uri, pos)
 	if obj == nil {
-		return false, nil
+		// The cursor is on the declaration itself, for example on the
+		// `func` keyword rather than the function name: resolve the
+		// enclosing function declaration's name instead.
+		if f != nil && f.Info != nil {
+			if d := enclosingFuncDecl(f, f.Token.Pos(sourcemap.Offset(f.Source, pos))); d != nil {
+				obj = f.Info.Defs[d.Name]
+			}
+		}
+		if obj == nil {
+			return false, nil
+		}
 	}
 	target := obj
 	if v, ok := obj.(*types.Var); ok {

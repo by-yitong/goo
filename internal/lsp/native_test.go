@@ -144,20 +144,27 @@ func writeNativeFixture(t *testing.T) (dir, main string) {
 
 func TestNativeDispatchDecline(t *testing.T) {
 	// A handler that declines is answered with the method-appropriate
-	// empty result (null for an unknown method here); a handler that
-	// answers short-circuits. There is no backend left to fall back to.
+	// empty result (null for hover); a handler that answers
+	// short-circuits. There is no backend left to fall back to.
 	called := false
-	registerNative("textDocument/__testNative", func(s *Server, m Message) (bool, error) {
+	prevHover, hadHover := nativeHandlers["textDocument/hover"]
+	registerNative("textDocument/hover", func(s *Server, m Message) (bool, error) {
 		called = true
 		return false, nil
 	})
-	defer delete(nativeHandlers, "textDocument/__testNative")
+	defer func() {
+		if hadHover {
+			nativeHandlers["textDocument/hover"] = prevHover
+		} else {
+			delete(nativeHandlers, "textDocument/hover")
+		}
+	}()
 	dir, main := writeNativeFixture(t)
 	c := startNativeTestServer(t, dir)
 	defer c.close()
 	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": "package main\n\npub func 问好() string { return \"hello\" }\n\nfunc main() { println(问好()) }\n"}})
 	// Declining handler: request still answered, with a null result.
-	c.send(2, "textDocument/__testNative", map[string]any{"textDocument": map[string]any{"uri": URI(main)}})
+	c.send(2, "textDocument/hover", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": map[string]any{"line": 4, "character": 14}})
 	resp := c.wait(2)
 	if !called {
 		t.Fatal("declining native handler was not called")
