@@ -23,6 +23,11 @@ type Project struct {
 	Inputs       []compiler.Input
 	RuntimePath  string
 	Documents    map[string]string
+	// NativeCheck selects the direct go/types entry point
+	// (Engine.AnalyzeNative) instead of packages.Load. The LSP sets it
+	// in native-backend mode; the CLI never sets it and keeps the
+	// packages.Load entry point.
+	NativeCheck bool
 	// SkipPrune lets a long-lived LSP skip the whole-tree sweep for stale
 	// generated files after the first pass; the LSP never writes them.
 	SkipPrune bool
@@ -145,6 +150,9 @@ func (p *Project) CompileContext(ctx context.Context) (*compiler.Result, error) 
 		}
 	}
 	engine := compiler.New(p.RuntimePath, p.Inputs)
+	if p.NativeCheck {
+		return engine.AnalyzeNative(ctx, p.Root, overlay)
+	}
 	return engine.AnalyzeContext(ctx, p.Root, overlay)
 }
 

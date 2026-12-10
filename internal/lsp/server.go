@@ -44,6 +44,9 @@ type Server struct {
 	Virtual         map[string]string
 	Documents       map[string]string
 	Outputs         map[string]*compiler.Output
+	// LastErrors is the latest analysis's Result.Errors, kept so pull
+	// diagnostics can answer from it without re-running the check.
+	LastErrors      []error
 	Requests        map[string]request
 	BackendRequests map[string]bool
 	Open            map[string]bool
@@ -197,6 +200,9 @@ func (s *Server) refresh() error {
 	if err != nil {
 		return err
 	}
+	// Native backend: type-check with the direct go/types entry point
+	// instead of packages.Load. The CLI never sets this flag.
+	p.NativeCheck = s.Native
 	p.SkipPrune = s.Pruned
 	s.Pruned = true
 	if s.Backend != nil {
@@ -215,6 +221,7 @@ func (s *Server) refresh() error {
 	return nil
 }
 func (s *Server) applyAnalysis(p *project.Project, r *compiler.Result) error {
+	s.LastErrors = r.Errors
 	next := map[string]*compiler.Output{}
 	for name, out := range r.Files {
 		next[URI(name)] = out
@@ -484,6 +491,14 @@ func (s *Server) receive(m Message) {
 			params := obj(m["params"])
 			uri := text(params["uri"])
 			if runtimeURI(uri) {
+				return
+			}
+			if s.Native && s.generatedOutput(uri) != nil {
+				// Native mode publishes its own diagnostics from the
+				// direct check; gopls's mapped-back copy of the same
+				// errors would duplicate them. (.go files are not
+				// generated outputs, so their gopls diagnostics still
+				// flow through.)
 				return
 			}
 			s.mapValue(params, uri, false)
