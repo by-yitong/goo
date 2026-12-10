@@ -20,11 +20,13 @@ import (
 	"go/token"
 	"go/types"
 	"goo/internal/compiler"
+	jsonrt "goo/internal/jsonrt"
 	"goo/internal/sourcemap"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -118,9 +120,75 @@ func resolveObject(f *compiler.File, id *ast.Ident) types.Object {
 		if obj := f.Info.ObjectOf(id); obj != nil {
 			return obj
 		}
+		// An identifier the lowering replaced (a dot-imported name or
+		// Json) is absent from the checked AST, but its replacement
+		// sits at the same position: the selector's Sel keeps the
+		// original NamePos. The checker resolved the replacement, so
+		// look its object up by position. This also settles dot-import
+		// ambiguity the package-scope scan below cannot: two imported
+		// packages may both export the name (bytes.Contains and
+		// strings.Contains), while only the dot-imported one is in
+		// scope at the use site.
+		for used, obj := range f.Info.Uses {
+			if used.Pos() == id.Pos() {
+				return obj
+			}
+		}
 	}
 	// Same key the compiler uses for Engine.Objects: file name + ident offset.
-	return f.Engine.Objects[f.Name+":"+strconv.Itoa(f.Token.Offset(id.Pos()))]
+	if obj := f.Engine.Objects[f.Name+":"+strconv.Itoa(f.Token.Offset(id.Pos()))]; obj != nil {
+		return obj
+	}
+	return resolveReplacedIdent(f, id)
+}
+
+// resolveReplacedIdent resolves an identifier the lowering replaced with
+// a selector, so its Original node is absent from the checked AST and
+// neither Info nor Engine.Objects knows it:
+//
+//   - a dot-imported name (问候 becomes lib.Goo_问候);
+//   - the Json runtime type (Json becomes gooruntime.Json).
+//
+// Local bindings resolve through Info above, so a name reaching here can
+// only be package-level. Selector parts and composite-literal /
+// named-argument keys are never replaced and must not resolve through
+// package scopes, so they are excluded first.
+func resolveReplacedIdent(f *compiler.File, id *ast.Ident) types.Object {
+	for _, x := range f.Original {
+		if sel, ok := x.(*ast.SelectorExpr); ok && sel.Sel == id {
+			return nil
+		}
+		if kv, ok := x.(*ast.KeyValueExpr); ok && kv.Key == id {
+			return nil
+		}
+	}
+	if id.Name == "Json" {
+		if pkg := f.Engine.Imported[f.Engine.RuntimePath]; pkg != nil {
+			return pkg.Scope().Lookup("Json")
+		}
+		return nil
+	}
+	var found types.Object
+	for _, pkg := range f.Engine.Imported {
+		if pkg == nil || pkg == f.Package {
+			continue
+		}
+		var obj types.Object
+		if gen := f.Engine.Public[pkg.Path()][id.Name]; gen != "" {
+			obj = pkg.Scope().Lookup(gen)
+		}
+		if obj == nil {
+			obj = pkg.Scope().Lookup(id.Name)
+		}
+		if obj == nil || !obj.Exported() {
+			continue
+		}
+		if found != nil && found != obj {
+			return nil // ambiguous dot import; the checker reports it
+		}
+		found = obj
+	}
+	return found
 }
 
 // nativeFiles lists every checked source file in the module: the .goo
@@ -312,6 +380,18 @@ func (s *Server) objectLocation(f *compiler.File, obj types.Object, recvType str
 	if pn, ok := obj.(*types.PkgName); ok {
 		return s.packageLocation(f, pn)
 	}
+	if obj.Pkg() == nil {
+		// A universe object (error, int, true, nil, ...): declared in
+		// $GOROOT/src/builtin/builtin.go.
+		return s.builtinLocation(obj.Name())
+	}
+	if obj.Pkg().Path() == f.Engine.RuntimePath {
+		// A jsonrt symbol (Json, its methods, Parse, ...): the checked
+		// declaration sits in the virtual goo_runtime_gen.go, which the
+		// client cannot open. Answer from the jsonrt source directly,
+		// at the goo-builtin:/json.go location gopls maps to.
+		return s.goSymbolLocation(f, obj, recvType)
+	}
 	if cf := fileContaining(s.nativeFiles(), f.Fset, obj.Pos()); cf != nil {
 		return s.fileLocation(cf, obj), true
 	}
@@ -418,6 +498,13 @@ func (s *Server) hoverContent(f *compiler.File, id *ast.Ident, obj types.Object)
 		}
 		return text
 	case *types.Builtin:
+		if b := loadBuiltinIndex().lookup(o.Name()); b != nil {
+			text := "```go\n" + b.Detail + "\n```"
+			if b.Doc != "" {
+				text += "\n\n" + b.Doc
+			}
+			return text + "\n\n定义在 builtin.go 第 " + strconv.Itoa(b.Line) + " 行。"
+		}
 		return "```go\n" + builtinSignature(o) + "\n```"
 	}
 	sig, doc, file, line := s.objectHoverParts(f, obj, recvType)
@@ -456,6 +543,14 @@ func (s *Server) objectHoverParts(f *compiler.File, obj types.Object, recvType s
 		}
 		return p.Name()
 	}))
+	if obj.Pkg() != nil && obj.Pkg().Path() == f.Engine.RuntimePath {
+		// jsonrt symbols: answer from the jsonrt source index, not
+		// from the virtual generated file (see objectLocation).
+		if gs := s.goSymbolFor(f, obj, recvType); gs != nil {
+			return sig, gs.Doc, gs.File, gs.Line
+		}
+		return sig, "", "", 0
+	}
 	if cf := fileContaining(s.nativeFiles(), f.Fset, obj.Pos()); cf != nil {
 		_, doc = declNodeAndDoc(cf, obj.Pos())
 		file = cf.Name
@@ -464,6 +559,12 @@ func (s *Server) objectHoverParts(f *compiler.File, obj types.Object, recvType s
 	}
 	if gs := s.goSymbolFor(f, obj, recvType); gs != nil {
 		return sig, gs.Doc, gs.File, gs.Line
+	}
+	if obj.Pkg() == nil {
+		// A universe type or constant (error, int, true, ...).
+		if b := loadBuiltinIndex().lookup(obj.Name()); b != nil {
+			return sig, b.Doc, "builtin.go", b.Line
+		}
 	}
 	return sig, "", "", 0
 }
@@ -502,6 +603,162 @@ func builtinSignature(o *types.Builtin) string {
 	return "builtin " + o.Name()
 }
 
+// ---------- universe builtins ----------
+
+// A builtinDecl is one declaration in $GOROOT/src/builtin/builtin.go: a
+// builtin function (len, println), a predeclared type (int, error, any)
+// or a predeclared constant (true, nil, iota).
+type builtinDecl struct {
+	Name     string
+	Detail   string // rendered signature, e.g. "func len(v Type) int"
+	Doc      string
+	File     string
+	Line     int // 1-based
+	Column   int // 1-based, bytes
+	SelStart int // byte offset of the name in source
+	SelEnd   int
+}
+
+type builtinIndex struct {
+	source string
+	byName map[string]*builtinDecl
+}
+
+func (b *builtinIndex) lookup(name string) *builtinDecl {
+	if b == nil {
+		return nil
+	}
+	return b.byName[name]
+}
+
+var builtinMu sync.Mutex
+var builtinCached *builtinIndex
+var builtinCachedPath string
+var builtinCachedMod time.Time
+
+// loadBuiltinIndex parses $GOROOT/src/builtin/builtin.go once (re-parsed
+// when the file's mtime moves). types.Builtin.Type() is an invalid
+// *types.Basic, so a builtin's signature and doc can only come from this
+// source; the same index answers universe types and constants.
+func loadBuiltinIndex() *builtinIndex {
+	path := builtinFilePath()
+	if path == "" {
+		return nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil
+	}
+	builtinMu.Lock()
+	defer builtinMu.Unlock()
+	if builtinCached != nil && builtinCachedPath == path && builtinCachedMod.Equal(info.ModTime()) {
+		return builtinCached
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	idx := parseBuiltinIndex(string(data), path)
+	if idx == nil {
+		return nil
+	}
+	builtinCached, builtinCachedPath, builtinCachedMod = idx, path, info.ModTime()
+	return idx
+}
+
+// builtinFilePath locates builtin.go: the GOROOT of the toolchain running
+// this process first, `go env GOROOT` as a fallback.
+func builtinFilePath() string {
+	if gr := runtime.GOROOT(); gr != "" {
+		if p := filepath.Join(gr, "src", "builtin", "builtin.go"); fileExists(p) {
+			return p
+		}
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "go", "env", "GOROOT")
+	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off")
+	var stdout bytes.Buffer
+	if err := cmd.Run(); err != nil {
+		return ""
+	}
+	if gr := strings.TrimSpace(stdout.String()); gr != "" {
+		if p := filepath.Join(gr, "src", "builtin", "builtin.go"); fileExists(p) {
+			return p
+		}
+	}
+	return ""
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+func parseBuiltinIndex(source, path string) *builtinIndex {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, path, source, parser.ParseComments)
+	if err != nil {
+		return nil
+	}
+	idx := &builtinIndex{source: source, byName: map[string]*builtinDecl{}}
+	offset := func(pos token.Pos) int {
+		p := fset.Position(pos)
+		return offsetFromLineCol(source, p.Line, p.Column)
+	}
+	add := func(name, detail, doc string, nameNode *ast.Ident) {
+		p := fset.Position(nameNode.Pos())
+		start := offset(nameNode.Pos())
+		idx.byName[name] = &builtinDecl{
+			Name: name, Detail: detail, Doc: doc, File: path,
+			Line: p.Line, Column: p.Column,
+			SelStart: start, SelEnd: start + len(name),
+		}
+	}
+	for _, decl := range f.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			params := goParamsStr(fset, d.Type.Params)
+			results, _ := goResults(fset, d.Type.Results)
+			add(d.Name.Name, "func "+d.Name.Name+"("+params+")"+results, nativeDocText(d.Doc), d.Name)
+		case *ast.GenDecl:
+			for _, spec := range d.Specs {
+				switch s := spec.(type) {
+				case *ast.TypeSpec:
+					add(s.Name.Name, "type "+s.Name.Name+" "+renderGoExpr(fset, s.Type), nativeDocText(s.Doc, d.Doc), s.Name)
+				case *ast.ValueSpec:
+					kind := "var"
+					if d.Tok == token.CONST {
+						kind = "const"
+					}
+					for _, name := range s.Names {
+						detail := kind + " " + name.Name
+						if s.Type != nil {
+							detail += " " + renderGoExpr(fset, s.Type)
+						}
+						add(name.Name, detail, nativeDocText(s.Doc, d.Doc), name)
+					}
+				}
+			}
+		}
+	}
+	return idx
+}
+
+// builtinLocation jumps a universe name to its declaration in builtin.go.
+func (s *Server) builtinLocation(name string) (map[string]any, bool) {
+	idx := loadBuiltinIndex()
+	b := idx.lookup(name)
+	if b == nil {
+		return nil, false
+	}
+	r := sourceRange(idx.source, b.SelStart, b.SelEnd)
+	return map[string]any{"targetUri": URI(b.File), "targetRange": r, "targetSelectionRange": r}, true
+}
+
 // gooPrefixRe is the last line of defence for hover text: any generated
 // name the back-translation maps missed still loses its Goo_ prefix
 // before the client ever sees it.
@@ -529,8 +786,14 @@ func nativeDefinition(s *Server, m Message) (bool, error) {
 	if obj == nil {
 		return false, nil
 	}
-	if _, isBuiltin := obj.(*types.Builtin); isBuiltin {
-		return false, nil // builtins live in $GOROOT; gopls knows the way
+	if b, isBuiltin := obj.(*types.Builtin); isBuiltin {
+		if loc, ok := s.builtinLocation(b.Name()); ok {
+			start := f.Token.Offset(id.Pos())
+			end := identEnd(source, start)
+			loc["originSelectionRange"] = sourceRange(source, start, end)
+			return true, s.replyResult(m, loc)
+		}
+		return false, nil // no GOROOT to read builtins from; gopls knows the way
 	}
 	loc, ok := s.objectLocation(f, obj, selectorRecvType(f, id))
 	if !ok {
@@ -643,8 +906,25 @@ func nativeImplementation(s *Server, m Message) (bool, error) {
 // implementations finds the implementations of an interface (or interface
 // method), or the interfaces a concrete type (or method) implements.
 // handled is false when the object is not a type or method at all.
+//
+// Coverage: every named type in the module, plus every named type in the
+// packages the module (transitively) imports — those packages are already
+// type-checked in memory (Engine.Imported), so no extra loading is
+// needed. The universe error interface is included as an interface
+// candidate. Standard-library packages the module does NOT import are
+// out of scope: there is no global index to enumerate them, and scanning
+// all of stdlib per request (go list std + parse and type-check every
+// package) would cost seconds and a large index for a single request,
+// which is exactly what gopls maintains persistently. A request whose
+// answer is stdlib-wide therefore returns the module + imported-packages
+// subset; that is the accepted, documented difference from gopls.
 func (s *Server) implementations(f *compiler.File, obj types.Object) ([]any, bool) {
 	namedTypes := s.moduleNamedTypes()
+	seenNamed := map[*types.Named]bool{}
+	for _, nt := range namedTypes {
+		seenNamed[nt] = true
+	}
+	namedTypes = append(namedTypes, s.importedNamedTypes(f, seenNamed)...)
 	interfaces := []*types.Named{}
 	concrete := []*types.Named{}
 	for _, nt := range namedTypes {
@@ -654,6 +934,22 @@ func (s *Server) implementations(f *compiler.File, obj types.Object) ([]any, boo
 			concrete = append(concrete, nt)
 		}
 	}
+	// The universe error interface is implemented by any type with an
+	// Error() string method; it lives in no package scope.
+	if errObj := types.Universe.Lookup("error"); errObj != nil {
+		if tn, ok := errObj.(*types.TypeName); ok {
+			if nt, ok := tn.Type().(*types.Named); ok && !seenNamed[nt] {
+				interfaces = append(interfaces, nt)
+			}
+		}
+	}
+	// The unexported runtime.stringer interface (String() string) is
+	// implemented by any type with a String method, but the runtime
+	// package is never in Engine.Imported — nothing in the module
+	// imports it — so it cannot come from importedNamedTypes. Synthesize
+	// it like the universe error; objectLocation resolves it through the
+	// runtime package index (its unexported declarations are indexed too).
+	interfaces = append(interfaces, runtimeStringer())
 	seen := map[types.Object]bool{}
 	var locs []any
 	add := func(o types.Object) {
@@ -666,11 +962,22 @@ func (s *Server) implementations(f *compiler.File, obj types.Object) ([]any, boo
 		}
 	}
 	implements := func(nt *types.Named, iface *types.Interface) bool {
-		return types.Implements(nt, iface) || types.Implements(types.NewPointer(nt), iface)
+		if types.Implements(nt, iface) || types.Implements(types.NewPointer(nt), iface) {
+			return true
+		}
+		// A public method's Chinese name is Goo_-prefixed in the
+		// checked types while the interface method keeps its source
+		// name, so plain types.Implements misses it.
+		return implementsBySourceName(nt, iface)
 	}
 	methodOf := func(nt *types.Named, name string) types.Object {
 		for _, typ := range []types.Type{nt, types.NewPointer(nt)} {
 			if m, _, _ := types.LookupFieldOrMethod(typ, true, nt.Obj().Pkg(), name); m != nil {
+				return m
+			}
+			// Same rename: the implementing method may be Goo_-prefixed
+			// while the interface method keeps its source name.
+			if m, _, _ := types.LookupFieldOrMethod(typ, true, nt.Obj().Pkg(), "Goo_"+name); m != nil {
 				return m
 			}
 		}
@@ -728,11 +1035,90 @@ func (s *Server) implementations(f *compiler.File, obj types.Object) ([]any, boo
 			}
 			if m, _, _ := types.LookupFieldOrMethod(it, true, it.Obj().Pkg(), o.Name()); m != nil {
 				add(m)
+			} else if m, _, _ := types.LookupFieldOrMethod(it, true, it.Obj().Pkg(), strings.TrimPrefix(o.Name(), "Goo_")); m != nil {
+				// A public method's Chinese name is Goo_-prefixed in
+				// the checked types; the interface method keeps its
+				// source name.
+				add(m)
 			}
 		}
 		return sortLocations(locs), true
 	}
 	return nil, false
+}
+
+// runtimeStringer synthesizes the unexported runtime.stringer interface
+// (type stringer interface { String() string }, runtime/error.go) for
+// implementation search: the runtime package is never type-checked in the
+// analysis, so there is no checked object for it. The synthesized Named
+// carries the runtime package path and a receiver of its own type on the
+// method, so objectLocation resolves both the type and its method through
+// the runtime package index to the real declarations.
+func runtimeStringer() *types.Named {
+	runtimePkg := types.NewPackage("runtime", "runtime")
+	name := types.NewTypeName(token.NoPos, runtimePkg, "stringer", nil)
+	nt := types.NewNamed(name, nil, nil)
+	recv := types.NewVar(token.NoPos, runtimePkg, "", nt)
+	sig := types.NewSignatureType(recv, nil, nil, types.NewTuple(), types.NewTuple(types.NewVar(token.NoPos, runtimePkg, "", types.Typ[types.String])), false)
+	method := types.NewFunc(token.NoPos, runtimePkg, "String", sig)
+	nt.SetUnderlying(types.NewInterfaceType([]*types.Func{method}, nil).Complete())
+	return nt
+}
+
+// implementsBySourceName reports whether nt implements iface comparing
+// methods by their goo source names. The lowering renames a public
+// method's Chinese name with a Goo_ prefix (a pub FuncDecl is renamed,
+// but the same-named method of an interface is not), so types.Implements
+// — which compares generated names — misses a cross-package public method
+// such as lib.方块's Goo_面积 implementing 形状's 面积. Two methods match
+// when their names agree up to the Goo_ prefix on one side and their
+// receiver-less signatures are identical.
+func implementsBySourceName(nt *types.Named, iface *types.Interface) bool {
+	type method struct {
+		name string
+		sig  *types.Signature
+	}
+	var cand []method
+	for _, typ := range []types.Type{nt, types.NewPointer(nt)} {
+		ms := types.NewMethodSet(typ)
+		for i := 0; i < ms.Len(); i++ {
+			fn, ok := ms.At(i).Obj().(*types.Func)
+			if !ok {
+				continue
+			}
+			sig, ok := fn.Type().(*types.Signature)
+			if !ok {
+				continue
+			}
+			cand = append(cand, method{fn.Name(), sig})
+		}
+	}
+	nameMatch := func(a, b string) bool {
+		return a == b || a == "Goo_"+b || b == "Goo_"+a
+	}
+	sigMatch := func(a, b *types.Signature) bool {
+		return a.Variadic() == b.Variadic() &&
+			types.Identical(a.Params(), b.Params()) &&
+			types.Identical(a.Results(), b.Results())
+	}
+	for i := 0; i < iface.NumMethods(); i++ {
+		im := iface.Method(i)
+		isig, ok := im.Type().(*types.Signature)
+		if !ok {
+			return false
+		}
+		found := false
+		for _, cm := range cand {
+			if nameMatch(cm.name, im.Name()) && sigMatch(cm.sig, isig) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // moduleNamedTypes collects every named type declared in the module's
@@ -753,6 +1139,34 @@ func (s *Server) moduleNamedTypes() []*types.Named {
 				seen[nt] = true
 				out = append(out, nt)
 			}
+		}
+	}
+	return out
+}
+
+// importedNamedTypes collects every named type declared in the packages
+// the module imports (Engine.Imported, already type-checked by the
+// analysis). Types the module itself declares are already in seen
+// (moduleNamedTypes covers them); the runtime package is skipped here —
+// its only named type is Json, which moduleNamedTypes already finds
+// through the checked runtime file. seen dedupes against the module list.
+func (s *Server) importedNamedTypes(f *compiler.File, seen map[*types.Named]bool) []*types.Named {
+	var out []*types.Named
+	for _, pkg := range f.Engine.Imported {
+		if pkg == nil || pkg.Path() == f.Engine.RuntimePath {
+			continue
+		}
+		for _, name := range pkg.Scope().Names() {
+			tn, ok := pkg.Scope().Lookup(name).(*types.TypeName)
+			if !ok {
+				continue
+			}
+			nt, ok := tn.Type().(*types.Named)
+			if !ok || seen[nt] {
+				continue
+			}
+			seen[nt] = true
+			out = append(out, nt)
 		}
 	}
 	return out
@@ -802,8 +1216,24 @@ func (s *Server) namedArgAt(f *compiler.File, offset int) (target *compiler.File
 		if x == kv {
 			continue
 		}
-		if x.Pos() <= kv.Pos() && kv.End() <= x.End() {
-			if d := int64(x.End() - x.Pos()); span < 0 || d < span {
+		// A dot-imported call's Fun was replaced by a selector whose
+		// X has no position, so the call's Pos() is NoPos and its span
+		// would swallow the file (an outer call would win as the
+		// parent). The selector's Sel keeps the original identifier
+		// position; use it as the call's start.
+		start := x.Pos()
+		if !start.IsValid() {
+			if c, ok := x.(*ast.CallExpr); ok {
+				if sel, ok := c.Fun.(*ast.SelectorExpr); ok {
+					start = sel.Sel.Pos()
+				}
+			}
+		}
+		if !start.IsValid() {
+			continue
+		}
+		if start <= kv.Pos() && kv.End() <= x.End() {
+			if d := int64(x.End() - start); span < 0 || d < span {
 				parent, span = x, d
 			}
 		}
@@ -813,6 +1243,13 @@ func (s *Server) namedArgAt(f *compiler.File, offset int) (target *compiler.File
 		return nil, nil, nil, nil, false
 	}
 	fn = callSource(f, call)
+	if fn == nil {
+		// A dot-imported call: callSource only knows the current
+		// package, and the lowering replaced the bare identifier with
+		// a package selector. Resolve the Fun identifier to its
+		// checked function object, then to its declaration.
+		fn = s.dotImportCallFunc(f, call)
+	}
 	if fn == nil {
 		return nil, nil, nil, nil, false
 	}
@@ -827,6 +1264,33 @@ func (s *Server) namedArgAt(f *compiler.File, offset int) (target *compiler.File
 		}
 	}
 	return nil, nil, nil, nil, false
+}
+
+// dotImportCallFunc resolves a call whose Fun is a bare dot-imported
+// identifier. The lowering replaced the identifier with a package
+// selector, so the function is found through the identifier's checked
+// object (resolveObject's replaced-identifier fallback) instead of
+// through the current package's function table.
+func (s *Server) dotImportCallFunc(f *compiler.File, c *ast.CallExpr) *compiler.Function {
+	var id *ast.Ident
+	switch fun := c.Fun.(type) {
+	case *ast.Ident:
+		id = fun
+	case *ast.SelectorExpr:
+		// The lowering replaced the bare dot-imported identifier with
+		// a selector whose Sel carries the generated name at the
+		// original position; resolve through it. A genuine qualified
+		// call's Sel is guarded out by resolveReplacedIdent, so this
+		// cannot resolve a selector part.
+		id = fun.Sel
+	default:
+		return nil
+	}
+	fn, ok := resolveObject(f, id).(*types.Func)
+	if !ok {
+		return nil
+	}
+	return objectSource(f, fn, sourceName(f, fn, fn.Name()))
 }
 
 // namedArgLocation jumps a named-argument label to its parameter.
@@ -894,6 +1358,12 @@ type goPackage struct {
 	ClauseFile   string
 	ClauseLine   int
 	ClauseColumn int
+	// Unexported holds unexported top-level types, vars, consts and
+	// funcs. Hover and definition never resolve to them from .goo code,
+	// but implementation results can point at them (e.g. the unexported
+	// runtime.stringer interface a local type also implements), so they
+	// are kept apart from Top and only consulted as a fallback.
+	Unexported map[string]*goSymbol
 }
 
 type goIndexEntry struct {
@@ -950,11 +1420,65 @@ func goPackageIndex(dir string) *goPackage {
 	return pkg
 }
 
+var jsonrtMu sync.Mutex
+var jsonrtCached *goPackage
+
+// jsonrtPackage indexes the jsonrt runtime source (internal/jsonrt/json.go,
+// embedded as jsonrt.Source) the way indexGoPackage indexes a Go package
+// directory: exported top-level names, methods and fields, with doc
+// comments and positions in json.go coordinates. The runtime file only
+// exists as a virtual generated file, so this index — read straight from
+// the embedded source, never through gopls — is what hover, definition
+// and implementation use for Json, its methods and the runtime helpers.
+// Positions are in json.go coordinates; locations built from them use
+// the goo-builtin:/json.go URI.
+func jsonrtPackage() *goPackage {
+	jsonrtMu.Lock()
+	defer jsonrtMu.Unlock()
+	if jsonrtCached != nil {
+		return jsonrtCached
+	}
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "json.go", jsonrt.Source, parser.ParseComments)
+	if err != nil {
+		return nil
+	}
+	gp := &goPackage{
+		Name:       "gooruntime",
+		Top:        map[string]*goSymbol{},
+		Methods:    map[string][]*goSymbol{},
+		Fields:     map[string]map[string]*goSymbol{},
+		Unexported: map[string]*goSymbol{},
+	}
+	embedded := map[string][]string{}
+	methodsByRecv := map[string]map[string]*goSymbol{}
+	for _, decl := range f.Decls {
+		switch d := decl.(type) {
+		case *ast.GenDecl:
+			gp.indexGenDecl(fset, d, embedded)
+		case *ast.FuncDecl:
+			gp.indexFuncDecl(fset, d, methodsByRecv)
+		}
+	}
+	for _, ms := range methodsByRecv {
+		for name, m := range ms {
+			gp.Methods[name] = append(gp.Methods[name], m)
+		}
+	}
+	jsonrtCached = gp
+	return gp
+}
+
 // goSymbolFor resolves a checked Go object to its indexed declaration.
+// Runtime (jsonrt) symbols come from the jsonrt source index, not from a
+// directory: the runtime file only exists as a virtual generated file.
 func (s *Server) goSymbolFor(f *compiler.File, obj types.Object, recvType string) *goSymbol {
 	pkg := obj.Pkg()
-	if pkg == nil || pkg.Path() == f.Engine.RuntimePath {
+	if pkg == nil {
 		return nil
+	}
+	if pkg.Path() == f.Engine.RuntimePath {
+		return lookupGoSymbol(jsonrtPackage(), obj, recvType)
 	}
 	dir := resolveImportDir(pkg.Path(), filepath.Dir(f.Name))
 	if dir == "" {
@@ -968,12 +1492,26 @@ func (s *Server) goSymbolFor(f *compiler.File, obj types.Object, recvType string
 }
 
 // goSymbolLocation jumps a Go object to its declaration in Go source.
+// A runtime symbol lands on goo-builtin:/json.go (the location gopls
+// maps the virtual generated file to), with json.go coordinates.
 func (s *Server) goSymbolLocation(f *compiler.File, obj types.Object, recvType string) (map[string]any, bool) {
 	gs := s.goSymbolFor(f, obj, recvType)
 	if gs == nil {
 		return nil, false
 	}
+	if obj.Pkg() != nil && obj.Pkg().Path() == f.Engine.RuntimePath {
+		return jsonrtSymbolRange(gs, obj.Name())
+	}
 	return goSymbolRange(gs, obj.Name())
+}
+
+// jsonrtSymbolRange converts an indexed jsonrt symbol to a LocationLink
+// on goo-builtin:/json.go, in json.go coordinates.
+func jsonrtSymbolRange(gs *goSymbol, name string) (map[string]any, bool) {
+	start := offsetFromLineCol(jsonrt.Source, gs.Line, gs.Column)
+	end := start + len(name)
+	r := sourceRange(jsonrt.Source, start, end)
+	return map[string]any{"targetUri": builtinURI, "targetRange": r, "targetSelectionRange": r}, true
 }
 
 // goSymbolRange converts an indexed Go symbol to a LocationLink.
@@ -1002,8 +1540,12 @@ func goClauseLocation(idx *goPackage, name string) (map[string]any, bool) {
 	return map[string]any{"targetUri": URI(idx.ClauseFile), "targetRange": r, "targetSelectionRange": r}, true
 }
 
-// lookupGoSymbol finds a checked object in a Go package index.
+// lookupGoSymbol finds a checked object in a Go package index. A nil
+// index (jsonrt source failed to parse) answers nothing.
 func lookupGoSymbol(idx *goPackage, obj types.Object, recvType string) *goSymbol {
+	if idx == nil {
+		return nil
+	}
 	switch o := obj.(type) {
 	case *types.Func:
 		if sig, ok := o.Type().(*types.Signature); ok && sig.Recv() != nil {
@@ -1020,7 +1562,10 @@ func lookupGoSymbol(idx *goPackage, obj types.Object, recvType string) *goSymbol
 			}
 			return nil
 		}
-		return idx.Top[o.Name()]
+		if gs := idx.Top[o.Name()]; gs != nil {
+			return gs
+		}
+		return idx.Unexported[o.Name()]
 	case *types.Var:
 		if o.IsField() {
 			if recvType != "" {
@@ -1035,9 +1580,15 @@ func lookupGoSymbol(idx *goPackage, obj types.Object, recvType string) *goSymbol
 			}
 			return nil
 		}
-		return idx.Top[o.Name()]
+		if gs := idx.Top[o.Name()]; gs != nil {
+			return gs
+		}
+		return idx.Unexported[o.Name()]
 	case *types.TypeName, *types.Const:
-		return idx.Top[obj.Name()]
+		if gs := idx.Top[obj.Name()]; gs != nil {
+			return gs
+		}
+		return idx.Unexported[obj.Name()]
 	}
 	return nil
 }
@@ -1104,6 +1655,7 @@ func goListDir(importPath, dir string) string {
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=local", "GOPROXY=off")
 	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {
 		return ""
 	}
@@ -1151,11 +1703,12 @@ func indexGoPackage(dir string) (*goPackage, bool) {
 		}
 	}
 	gp := &goPackage{
-		Name:    pkg.Name,
-		Dir:     dir,
-		Top:     map[string]*goSymbol{},
-		Methods: map[string][]*goSymbol{},
-		Fields:  map[string]map[string]*goSymbol{},
+		Name:       pkg.Name,
+		Dir:        dir,
+		Top:        map[string]*goSymbol{},
+		Methods:    map[string][]*goSymbol{},
+		Fields:     map[string]map[string]*goSymbol{},
+		Unexported: map[string]*goSymbol{},
 	}
 	embedded := map[string][]string{}
 	methodsByRecv := map[string]map[string]*goSymbol{}
@@ -1265,9 +1818,6 @@ func (gp *goPackage) indexGenDecl(fset *token.FileSet, d *ast.GenDecl, embedded 
 	for _, spec := range d.Specs {
 		switch s := spec.(type) {
 		case *ast.TypeSpec:
-			if !ast.IsExported(s.Name.Name) {
-				continue
-			}
 			gs := &goSymbol{
 				Name: s.Name.Name, Kind: "type",
 				Doc: nativeDocText(s.Doc, d.Doc),
@@ -1276,14 +1826,20 @@ func (gp *goPackage) indexGenDecl(fset *token.FileSet, d *ast.GenDecl, embedded 
 			switch t := s.Type.(type) {
 			case *ast.StructType:
 				gs.Detail = "type " + s.Name.Name + " struct"
-				gp.indexStructFields(fset, s.Name.Name, t, embedded)
+				if ast.IsExported(s.Name.Name) {
+					gp.indexStructFields(fset, s.Name.Name, t, embedded)
+				}
 			case *ast.InterfaceType:
 				gs.Detail = "type " + s.Name.Name + " interface"
 				gp.indexInterfaceMethods(fset, s.Name.Name, t, embedded)
 			default:
 				gs.Detail = "type " + s.Name.Name + " " + renderGoExpr(fset, s.Type)
 			}
-			gp.Top[s.Name.Name] = gs
+			if ast.IsExported(s.Name.Name) {
+				gp.Top[s.Name.Name] = gs
+			} else {
+				gp.Unexported[s.Name.Name] = gs
+			}
 		case *ast.ValueSpec:
 			kind := "var"
 			if d.Tok == token.CONST {
@@ -1294,9 +1850,6 @@ func (gp *goPackage) indexGenDecl(fset *token.FileSet, d *ast.GenDecl, embedded 
 				typ = renderGoExpr(fset, s.Type)
 			}
 			for _, name := range s.Names {
-				if !ast.IsExported(name.Name) {
-					continue
-				}
 				detail := kind + " " + name.Name
 				if typ != "" {
 					detail += " " + typ
@@ -1306,7 +1859,11 @@ func (gp *goPackage) indexGenDecl(fset *token.FileSet, d *ast.GenDecl, embedded 
 					Doc: nativeDocText(s.Doc, d.Doc), Type: typ,
 				}
 				gs.File, gs.Line, gs.Column = goPos(fset, name)
-				gp.Top[name.Name] = gs
+				if ast.IsExported(name.Name) {
+					gp.Top[name.Name] = gs
+				} else {
+					gp.Unexported[name.Name] = gs
+				}
 			}
 		}
 	}
@@ -1354,9 +1911,6 @@ func (gp *goPackage) indexInterfaceMethods(fset *token.FileSet, typeName string,
 			continue
 		}
 		for _, name := range f.Names {
-			if !ast.IsExported(name.Name) {
-				continue
-			}
 			ft, ok := f.Type.(*ast.FuncType)
 			if !ok {
 				continue
@@ -1377,9 +1931,6 @@ func (gp *goPackage) indexInterfaceMethods(fset *token.FileSet, typeName string,
 }
 
 func (gp *goPackage) indexFuncDecl(fset *token.FileSet, d *ast.FuncDecl, methodsByRecv map[string]map[string]*goSymbol) {
-	if !ast.IsExported(d.Name.Name) {
-		return
-	}
 	paramStr := goParamsStr(fset, d.Type.Params)
 	resultsStr, returns := goResults(fset, d.Type.Results)
 	if d.Recv == nil {
@@ -1390,7 +1941,11 @@ func (gp *goPackage) indexFuncDecl(fset *token.FileSet, d *ast.FuncDecl, methods
 			Returns: returns,
 		}
 		gs.File, gs.Line, gs.Column = goPos(fset, d.Name)
-		gp.Top[d.Name.Name] = gs
+		if ast.IsExported(d.Name.Name) {
+			gp.Top[d.Name.Name] = gs
+		} else {
+			gp.Unexported[d.Name.Name] = gs
+		}
 		return
 	}
 	recvName, recvDisp, recvType := goReceiver(fset, d.Recv)
