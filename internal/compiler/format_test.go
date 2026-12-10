@@ -82,6 +82,90 @@ func main(){f:=(){println("lambda")};f(); data:={"x":[1,null]};_ = data; x:=get(
 	}
 }
 
+func TestFormatPublicFuncWithDocComment(t *testing.T) {
+	// Regression: formatting turned `pub func 获取数据` with a doc comment
+	// into `func// 获取数据 获取xx数据\n__goo_format_1__()`.
+	source := `package utils
+
+import "fmt"
+
+// 获取数据 获取xx数据
+pub func 获取数据() string {
+	fmt.Println("1111")
+	return "12312"
+}
+`
+	out, err := Format(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, piece := range []string{"pub func 获取数据", "// 获取数据 获取xx数据"} {
+		if !strings.Contains(out, piece) {
+			t.Errorf("missing %s\n%s", piece, out)
+		}
+	}
+	if strings.Contains(out, "__goo_format_") {
+		t.Errorf("placeholder leaked:\n%s", out)
+	}
+	again, err := Format(out)
+	if err != nil || again != out {
+		t.Fatalf("not idempotent %v\n%s\n%s", err, out, again)
+	}
+}
+
+func TestFormatCatchLastStatement(t *testing.T) {
+	// A multi-line placeholder as the last statement must not gain a
+	// blank line before the block's closing brace; a blank line the
+	// source does have after a catch must be kept, not dropped.
+	last := `package main
+func get() (int, error) { return 1, nil }
+func main() {
+	x := get() catch (e) {
+		if e != nil {
+			yield 2
+		}
+		panic(e)
+	}
+}
+`
+	out, err := Format(last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "\n\n}") {
+		t.Errorf("spurious blank line before closing brace:\n%s", out)
+	}
+	again, err := Format(out)
+	if err != nil || again != out {
+		t.Fatalf("not idempotent %v\n%s\n%s", err, out, again)
+	}
+
+	withBlank := `package main
+func get() (int, error) { return 1, nil }
+func main() {
+	x := get() catch (e) {
+		if e != nil {
+			yield 2
+		}
+		panic(e)
+	}
+
+	println(x)
+}
+`
+	out, err = Format(withBlank)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "}\n\n\tprintln(x)") {
+		t.Errorf("source blank line after catch not kept:\n%s", out)
+	}
+	again, err = Format(out)
+	if err != nil || again != out {
+		t.Fatalf("not idempotent %v\n%s\n%s", err, out, again)
+	}
+}
+
 func TestFormatCommentsAndMethods(t *testing.T) {
 	source := `//go:build windows
 
