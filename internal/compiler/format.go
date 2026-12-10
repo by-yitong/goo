@@ -82,6 +82,39 @@ func Format(source string) (string, error) {
 					x.Name = id
 				}
 			case *ast.GenDecl:
+				// Struct shorthand: `struct Name { ... }` lowers to
+				// `type Name struct { ... }`, so the printer emits the
+				// type form. Restore the shorthand spelling with one
+				// replacement covering the whole
+				// `type __goo_format_N__ struct` prefix: the `type`
+				// keyword and the second `struct` collapse into the
+				// single leading `struct` (or `pub struct`). The
+				// parser only produces shorthand as a single
+				// unparenthesised spec whose type is a struct, so a
+				// grouped or multi-spec decl can never match.
+				shorthand := false
+				if len(x.Specs) == 1 && !x.Lparen.IsValid() {
+					if spec, ok := x.Specs[0].(*ast.TypeSpec); ok {
+						if _, isStruct := spec.Type.(*ast.StructType); isStruct {
+							if _, ok := ext.StructShorthand[spec]; ok {
+								shorthand = true
+								_, pub := ext.PublicTypes[spec]
+								name := spec.Name.Name
+								id := placeholder(spec.Name.Pos(), "struct "+name)
+								replacement := "struct " + name
+								if pub {
+									replacement = "pub struct " + name
+								}
+								replacements["type "+id.Name+" struct"] = replacement
+								delete(replacements, id.Name)
+								spec.Name = id
+							}
+						}
+					}
+				}
+				if shorthand {
+					break
+				}
 				keyword := x.Tok.String()
 				var first *ast.Ident
 				for _, spec := range x.Specs {

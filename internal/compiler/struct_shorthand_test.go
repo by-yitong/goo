@@ -1,6 +1,7 @@
 package compiler_test
 
 import (
+	"goo/internal/compiler"
 	"goo/internal/project"
 	"os"
 	"path/filepath"
@@ -111,5 +112,84 @@ func main(){t:=lib.工具{名字: "阿伟"};fmt.Println(t.名字)}
 	}
 	if out != "阿伟\n" {
 		t.Fatalf("got %q", out)
+	}
+}
+
+// Format must keep the `struct Name { ... }` shorthand spelling instead
+// of expanding it to `type Name struct { ... }`, and formatting the
+// result again must be a no-op. A plain type declaration next to it is
+// unaffected.
+func TestFormatStructShorthand(t *testing.T) {
+	source := `package main
+struct Result { 名称 string; 代码 int }
+struct 空 {}
+type 普通 struct{ 值 int }
+`
+	out, err := compiler.Format(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, piece := range []string{"struct Result {", "名称 string", "代码 int", "struct 空{}", "type 普通 struct"} {
+		if !strings.Contains(out, piece) {
+			t.Errorf("missing %q:\n%s", piece, out)
+		}
+	}
+	if strings.Contains(out, "type Result struct") {
+		t.Errorf("shorthand expanded to type form:\n%s", out)
+	}
+	again, err := compiler.Format(out)
+	if err != nil || again != out {
+		t.Fatalf("not idempotent %v\n%s\n%s", err, out, again)
+	}
+}
+
+// `pub struct` formats back to `pub struct`, not `pub type`, with the
+// pub-marked fields kept.
+func TestFormatStructShorthandPub(t *testing.T) {
+	source := `package lib
+pub struct 工具 { pub 名字 string; 内部值 int }
+`
+	out, err := compiler.Format(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, piece := range []string{"pub struct 工具", "pub 名字 string", "内部值"} {
+		if !strings.Contains(out, piece) {
+			t.Errorf("missing %q:\n%s", piece, out)
+		}
+	}
+	if strings.Contains(out, "pub 内部值") {
+		t.Errorf("unmarked field got pub:\n%s", out)
+	}
+	if strings.Contains(out, "pub type 工具") || strings.Contains(out, "type 工具 struct") {
+		t.Errorf("pub shorthand expanded to type form:\n%s", out)
+	}
+	again, err := compiler.Format(out)
+	if err != nil || again != out {
+		t.Fatalf("not idempotent %v\n%s\n%s", err, out, again)
+	}
+}
+
+// A shorthand declared inside a function body is kept as well.
+func TestFormatStructShorthandLocal(t *testing.T) {
+	source := `package main
+func f() {
+	struct 局部 { 值 int }
+	_ = 局部{值: 1}
+}
+`
+	out, err := compiler.Format(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "struct 局部{") {
+		t.Errorf("local shorthand not kept:\n%s", out)
+	}
+	if strings.Contains(out, "type 局部 struct") {
+		t.Errorf("local shorthand expanded to type form:\n%s", out)
+	}
+	again, err := compiler.Format(out)
+	if err != nil || again != out {
+		t.Fatalf("not idempotent %v\n%s\n%s", err, out, again)
 	}
 }
