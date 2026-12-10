@@ -3030,7 +3030,16 @@ func (p *parser) parseDecl(sync map[token.Token]bool) ast.Decl {
 
 	if p.tok == token.IDENT && p.lit == "pub" {
 		pos := p.pos
+		doc := p.leadComment
 		p.next()
+		if p.leadComment == nil {
+			// p.next() clears leadComment, so a doc comment above
+			// `pub` would be lost and the declaration below would
+			// get Doc == nil (hover showed no comment). Restore it
+			// unless a new comment appeared between `pub` and the
+			// keyword, in which case that one is the doc.
+			p.leadComment = doc
+		}
 		switch p.tok {
 		case token.FUNC:
 			decl := p.parseFuncDecl()

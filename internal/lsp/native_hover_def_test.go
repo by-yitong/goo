@@ -802,3 +802,29 @@ func TestNativeStructShorthandHoverDefinition(t *testing.T) {
 		t.Fatalf("struct-shorthand definition range: %#v", n)
 	}
 }
+
+func TestNativePubFuncHoverDoc(t *testing.T) {
+	ensureNativeHoverDef()
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/pubdoc\n\ngo 1.27\n"), 0644)
+	os.Mkdir(filepath.Join(dir, "lib"), 0755)
+	libSrc := "package lib\n\n// 获取数据 获取xx数据\npub func 获取数据() string { return \"12312\" }\n"
+	lib := filepath.Join(dir, "lib", "lib.goo")
+	os.WriteFile(lib, []byte(libSrc), 0644)
+	src := "package main\nimport \"example.com/pubdoc/lib\"\nfunc main() { _ = lib.获取数据() }\n"
+	main := filepath.Join(dir, "main.goo")
+	os.WriteFile(main, []byte(src), 0644)
+	c := startNativeTestServer(t, dir)
+	t.Cleanup(c.close)
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(lib), "languageId": "goo", "version": 1, "text": libSrc}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+
+	// Hover on the cross-package call must show the doc comment, not
+	// just the definition location: the parser used to drop the Doc
+	// of a `pub func`, so hover only showed "defined on line N".
+	n := c.request(t, 6, "textDocument/hover", defParams(URI(main), linePos(src, 2, "获取数据")))
+	v := hoverValue(t, n)
+	if !strings.Contains(v, "获取数据 获取xx数据") {
+		t.Fatalf("pub func hover lost the doc comment: %#v", n)
+	}
+}
