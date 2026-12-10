@@ -146,8 +146,21 @@ func (s *Server) applyAnalysis(p *project.Project, r *compiler.Result) error {
 	s.publishSyntaxDiagnostics(r)
 	return nil
 }
+func (s *Server) generatedURI(uri string) string {
+	if strings.HasSuffix(uri, ".goo") {
+		return URI(compiler.GeneratedName(Path(uri)))
+	}
+	return uri
+}
+
+// output finds the analysis output for a document. s.Outputs is keyed
+// by generated file name (see applyAnalysis), so a .goo URI is first
+// tried as-is and then translated to its generated name.
 func (s *Server) output(uri string) *compiler.Output {
-	return s.generatedOutput(uri)
+	if out := s.generatedOutput(uri); out != nil {
+		return out
+	}
+	return s.generatedOutput(s.generatedURI(uri))
 }
 func (s *Server) handle(m Message) error {
 	method := text(m["method"])
