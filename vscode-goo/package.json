@@ -1,7 +1,7 @@
 {
   "name": "goo",
   "displayName": "Goo",
-  "description": "Go syntax enhancements with gopls integration",
+  "description": "Go syntax enhancements",
   "version": "0.2.2",
   "publisher": "goo",
   "engines": {
@@ -13,7 +13,6 @@
   "main": "./out/extension.js",
   "activationEvents": [
     "onLanguage:goo",
-    "onLanguage:go",
     "workspaceContains:**/*.goo"
   ],
   "scripts": {
@@ -33,13 +32,6 @@
           ".goo"
         ],
         "configuration": "./language-configuration.json"
-      },
-      {
-        "id": "goo-go",
-        "aliases": [
-          "Go (Goo project)"
-        ],
-        "configuration": "./language-configuration.json"
       }
     ],
     "grammars": [
@@ -47,11 +39,6 @@
         "language": "goo",
         "scopeName": "source.goo",
         "path": "./syntaxes/goo.tmLanguage.json"
-      },
-      {
-        "language": "goo-go",
-        "scopeName": "source.goo.go",
-        "path": "./syntaxes/go.tmLanguage.json"
       }
     ],
     "configuration": {
@@ -61,11 +48,6 @@
           "type": "string",
           "default": "",
           "description": "Goo executable; empty uses the bundled server or goo from PATH."
-        },
-        "goo.goplsPath": {
-          "type": "string",
-          "default": "",
-          "description": "gopls executable; empty uses gopls from PATH."
         }
       }
     }
