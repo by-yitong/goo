@@ -11,7 +11,6 @@ import (
 	"go/token"
 	"go/types"
 	"golang.org/x/tools/go/packages"
-	"goo/internal/sourcemap"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -20,7 +19,6 @@ import (
 
 type Output struct {
 	Name, Generated string
-	Map             *sourcemap.Map
 	File            *File
 }
 type Result struct {
@@ -71,7 +69,7 @@ func (e *Engine) AnalyzeContext(ctx context.Context, dir string, base map[string
 			}
 			name := GeneratedName(in.Name)
 			overlay[name] = []byte(gen)
-			out.Files[name] = &Output{in.Name, gen, f.Map(gen), f}
+			out.Files[name] = &Output{in.Name, gen, f}
 			out.Errors = append(out.Errors, f.Errors...)
 		}
 		var mu sync.Mutex

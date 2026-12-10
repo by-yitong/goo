@@ -148,7 +148,7 @@ func (e *Engine) AnalyzeNative(ctx context.Context, dir string, base map[string]
 				return nil, err
 			}
 			name := GeneratedName(in.Name)
-			out.Files[name] = &Output{in.Name, gen, f.Map(gen), f}
+			out.Files[name] = &Output{in.Name, gen, f}
 			out.Errors = append(out.Errors, f.Errors...)
 		}
 		checker := newNativeChecker(loader, e, ctx)

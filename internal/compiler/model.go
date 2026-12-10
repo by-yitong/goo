@@ -16,7 +16,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"goo/internal/sourcemap"
 	syntax "goo/internal/syntax"
 )
 
@@ -351,5 +350,3 @@ func (f *File) Print() (string, error) {
 	return Header + b.String() + "\n", nil
 }
 
-// Map aligns unchanged lexical tokens; generated scaffolding remains non-editable.
-func (f *File) Map(generated string) *sourcemap.Map { return f.astMap(generated) }
