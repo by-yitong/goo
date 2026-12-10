@@ -241,17 +241,39 @@ func importStringAt(source string, end int) (string, sourcemap.Range, bool) {
 	}
 }
 func (s *Server) packageMembers(uri, source string, start int, ctx *completionContext) {
+	before := len(ctx.Items)
+	var f *compiler.File
+	var path string
+	var pkg *types.Package
+	var receiver string
+	defer func() {
+		if len(ctx.Items) != before {
+			return
+		}
+		infoNil := f == nil || f.Info == nil
+		packageNil := f == nil || f.Package == nil
+		pkgNil := pkg == nil
+		scopeNames := -1
+		if pkg != nil {
+			scopeNames = len(pkg.Scope().Names())
+		}
+		importedCount := -1
+		if f != nil && f.Engine != nil {
+			importedCount = len(f.Engine.Imported)
+		}
+		s.Log.Printf("packageMembers empty: receiver=%q path=%q fileNil=%v infoNil=%v packageNil=%v pkgNil=%v scopeNames=%d importedCount=%d", receiver, path, f == nil, infoNil, packageNil, pkgNil, scopeNames, importedCount)
+	}()
 	dot := start - 1
 	recvStart := identifierStart(source, dot)
-	receiver := source[recvStart:dot]
+	receiver = source[recvStart:dot]
 	if receiver == "" {
 		return
 	}
-	f := s.completionFile(uri)
+	f = s.completionFile(uri)
 	if f == nil {
 		return
 	}
-	path := f.ImportNames[receiver]
+	path = f.ImportNames[receiver]
 	if f.Info != nil && f.Package != nil {
 		pos := f.Token.Pos(min(start, f.Token.Size()))
 		scope := f.Package.Scope().Innermost(pos)
@@ -288,7 +310,7 @@ func (s *Server) packageMembers(uri, source string, start int, ctx *completionCo
 			return
 		}
 	}
-	pkg := f.Engine.Imported[path]
+	pkg = f.Engine.Imported[path]
 	if path != "" && (pkg == nil || len(pkg.Scope().Names()) == 0) {
 		// The import is written but resolves to nothing (usually a wrong
 		// path for a local package; an unresolvable import still leaves an
