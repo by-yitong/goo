@@ -230,6 +230,7 @@ func (e *Engine) Parse(fset *token.FileSet, in Input) (*File, error) {
 	}
 	ast.Inspect(a, collect)
 	for _, c := range ext.Catch {
+		collect(c.Name)
 		ast.Inspect(c.Body, collect)
 	}
 	for _, fn := range ext.Trailing {

@@ -729,3 +729,37 @@ func TestNativeImplementationExtended(t *testing.T) {
 		t.Fatalf("implementation of fmt.Stringer missed Json: %v", targets)
 	}
 }
+
+func TestNativeCatchHover(t *testing.T) {
+	ensureNativeHoverDef()
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/catch\n\ngo 1.27\n"), 0644)
+	src := "package main\n" +
+		"import \"errors\"\n" +
+		"func fetch(ok bool) (string, error) { if !ok { return \"\", errors.New(\"failed\") }; return \"live\", nil }\n" +
+		"func work(ok bool) (string, error) {\n" +
+		"\tv := fetch(ok) catch (err) { if err != nil { yield \"cache\" }; return \"\", err }\n" +
+		"\treturn v, nil\n" +
+		"}\n" +
+		"func main() { _, _ = work(false) }\n"
+	main := filepath.Join(dir, "main.goo")
+	os.WriteFile(main, []byte(src), 0644)
+	c := startNativeTestServer(t, dir)
+	t.Cleanup(c.close)
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+
+	// Hover on the err binding in catch (err): the catch variable was
+	// missing from f.Original (it lives only in Ext.Catch), so hover
+	// returned nothing. It must resolve to the error variable.
+	n := c.request(t, 6, "textDocument/hover", defParams(URI(main), linePos(src, 4, "err")))
+	v := hoverValue(t, n)
+	if !strings.Contains(v, "err") || !strings.Contains(v, "error") {
+		t.Fatalf("catch err hover: %#v", n)
+	}
+	// Hover on a use of err inside the catch body still works.
+	n = c.request(t, 7, "textDocument/hover", defParams(URI(main), linePos(src, 4, "err }")))
+	v = hoverValue(t, n)
+	if !strings.Contains(v, "err") || !strings.Contains(v, "error") {
+		t.Fatalf("catch err use hover: %#v", n)
+	}
+}
