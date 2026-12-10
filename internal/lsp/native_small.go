@@ -514,6 +514,13 @@ func nativeSignatureHelp(s *Server, m Message) (bool, error) {
 	unwrapped.Fun = fun
 	fn := callSource(d.f, &unwrapped)
 	if fn == nil {
+		// Not a goo function: resolve the call target through
+		// types.Info instead, so standard library and other external
+		// calls (fmt.Println, builtins, method values) still get a
+		// signature instead of declining.
+		if result, ok := nativeTypesSignatureHelp(s, d, fun, typeArgExprs, best, bestTrailing, off); ok {
+			return true, s.replyResult(m, result)
+		}
 		return false, nil
 	}
 	subst := map[string]string{}
@@ -560,6 +567,130 @@ func nativeSignatureHelp(s *Server, m Message) (bool, error) {
 		"activeParameter": active,
 	}
 	return true, s.replyResult(m, result)
+}
+
+// nativeTypesSignatureHelp answers signature help for a call the goo
+// engine cannot resolve (callSource returned nil): standard library
+// and other external functions, universe builtins, and function values
+// held in variables. The call target is resolved through types.Info,
+// so fmt.Println( reports its fmt signature instead of declining.
+// Generic calls with explicit type arguments substitute them into the
+// label, like nativeGenericSignature does for goo functions.
+func nativeTypesSignatureHelp(s *Server, d nativeDoc, fun ast.Expr, typeArgExprs []ast.Expr, best *ast.CallExpr, bestTrailing bool, off int) (map[string]any, bool) {
+	if d.f.Info == nil {
+		return nil, false
+	}
+	qualifier := func(p *types.Package) string {
+		if p == nil {
+			return ""
+		}
+		return p.Name()
+	}
+	var obj types.Object
+	switch x := fun.(type) {
+	case *ast.Ident:
+		obj = resolveObject(d.f, x)
+		if obj == nil {
+			obj = types.Universe.Lookup(x.Name)
+		}
+	case *ast.SelectorExpr:
+		obj = resolveObject(d.f, x.Sel)
+		if obj == nil {
+			if sel, ok := d.f.Info.Selections[x]; ok && sel != nil {
+				obj = sel.Obj()
+			}
+		}
+	default:
+		return nil, false
+	}
+	if obj == nil {
+		return nil, false
+	}
+	// Prefer the instantiated signature when the call supplies explicit
+	// type arguments (F[int](...)): Instances records it.
+	var sig *types.Signature
+	var instIdent *ast.Ident
+	switch x := fun.(type) {
+	case *ast.Ident:
+		instIdent = x
+	case *ast.SelectorExpr:
+		instIdent = x.Sel
+	}
+	if instIdent != nil {
+		if inst, ok := d.f.Info.Instances[instIdent]; ok {
+			sig, _ = inst.Type.(*types.Signature)
+		}
+	}
+	var label string
+	switch o := obj.(type) {
+	case *types.Func:
+		if sig == nil {
+			sig, _ = o.Type().(*types.Signature)
+		}
+		if sig == nil {
+			return nil, false
+		}
+		label = types.ObjectString(o, qualifier)
+	case *types.Builtin:
+		if sig == nil {
+			sig, _ = o.Type().(*types.Signature)
+		}
+		if sig == nil {
+			return nil, false
+		}
+		label = builtinSignature(o)
+	default:
+		// A variable holding a function value: answer with its type.
+		if sig == nil {
+			sig, _ = obj.Type().(*types.Signature)
+		}
+		if sig == nil {
+			return nil, false
+		}
+		label = types.TypeString(sig, qualifier)
+	}
+	if len(typeArgExprs) > 0 && sig.TypeParams() != nil {
+		subst := map[string]string{}
+		for i := 0; i < sig.TypeParams().Len() && i < len(typeArgExprs); i++ {
+			subst[sig.TypeParams().At(i).Obj().Name()] = renderTypeArg(typeArgExprs[i])
+		}
+		label = nativeSubstTypeParams(label, subst)
+	}
+	label = s.originalNames(label)
+	// Declared parameters in order; types signatures have no named
+	// group, so every parameter is positional. An unnamed parameter
+	// falls back to its type text as the label.
+	plist := []sigParam{}
+	for i := 0; i < sig.Params().Len(); i++ {
+		v := sig.Params().At(i)
+		name := v.Name()
+		if name == "" {
+			name = types.TypeString(v.Type(), qualifier)
+		}
+		plist = append(plist, sigParam{name, false})
+	}
+	active := 0
+	if bestTrailing {
+		active = len(plist) - 1
+	} else {
+		active = nativeActiveParameter(d.source, d.f.Token.Offset(best.Lparen), off, plist)
+	}
+	if active < 0 {
+		active = 0
+	}
+	if len(plist) > 0 && active >= len(plist) {
+		active = len(plist) - 1
+	}
+	paramsOut := []any{}
+	for _, p := range plist {
+		paramsOut = append(paramsOut, map[string]any{"label": p.name})
+	}
+	sigOut := map[string]any{"label": label, "parameters": paramsOut}
+	return map[string]any{
+		"signatures":      []any{sigOut},
+		"activeSignature": 0,
+		"activeParameter": active,
+	}, true
 }
 
 // renderTypeArg renders one explicit type argument, e.g. int or []string.

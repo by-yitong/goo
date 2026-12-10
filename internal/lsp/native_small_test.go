@@ -613,3 +613,61 @@ func TestNativeSmallSignatureHelp(t *testing.T) {
 	}
 
 }
+
+func TestNativeSmallSignatureHelpDecline(t *testing.T) {
+	// Regression: a signatureHelp request with no call at the cursor
+	// (here, inside the declaration `func aaaa()`) used to come back
+	// as -32601 "method not found", because the declining handler was
+	// not in unhandledReply's null-result list. It must answer with a
+	// null result and no error.
+	src := "package main\n\nfunc aaaa() {}\n\nfunc main() { aaaa() }\n"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/dual\n\ngo 1.27\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(dir, "main.goo")
+	if err := os.WriteFile(main, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+	n := c.request(t, 21, "textDocument/signatureHelp", map[string]any{
+		"textDocument": map[string]any{"uri": URI(main)},
+		"position":     posAt(src, "func aaaa(", len("func aaaa(")),
+	})
+	if n["error"] != nil {
+		t.Fatalf("signatureHelp in declaration: %#v", n)
+	}
+	if n["result"] != nil {
+		t.Fatalf("signatureHelp in declaration: result = %#v, want null", n["result"])
+	}
+}
+
+func TestNativeSmallSignatureHelpStdlib(t *testing.T) {
+	// A standard library call (fmt.Println) is not a goo function, so
+	// callSource cannot resolve it; the types.Info fallback must still
+	// answer with the fmt signature instead of declining (-32601).
+	dir, main := writeSmallFixture(t)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	openSmall(t, c, main)
+	n := c.request(t, 22, "textDocument/signatureHelp", map[string]any{
+		"textDocument": map[string]any{"uri": URI(main)},
+		"position":     posAt(smallSrc, "fmt.Println(", len("fmt.Println(")),
+	})
+	if n["error"] != nil {
+		t.Fatalf("native signatureHelp fmt.Println: %#v", n)
+	}
+	res := obj(n["result"])
+	sigs, _ := res["signatures"].([]any)
+	if len(sigs) != 1 {
+		t.Fatalf("signatures = %#v, want 1", res["signatures"])
+	}
+	if label := text(obj(sigs[0])["label"]); label != "func fmt.Println(a ...any) (n int, err error)" {
+		t.Errorf("stdlib signature label = %q", label)
+	}
+	if integer(res["activeParameter"]) != 0 {
+		t.Errorf("activeParameter = %d, want 0", integer(res["activeParameter"]))
+	}
+}

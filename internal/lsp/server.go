@@ -355,7 +355,8 @@ func (s *Server) unhandledReply(m Message, method string) error {
 		result = m["params"]
 	case "textDocument/hover", "textDocument/definition",
 		"textDocument/typeDefinition", "textDocument/implementation",
-		"textDocument/prepareCallHierarchy":
+		"textDocument/prepareCallHierarchy",
+		"textDocument/signatureHelp":
 		result = nil
 	default:
 		return s.replyError(m, -32601, "method not found: "+method)
