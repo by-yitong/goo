@@ -21,6 +21,7 @@ type nativeTestClient struct {
 	t         *testing.T
 	w         *Writer
 	responses chan Message
+	stash     []Message
 	done      chan error
 	closeFn   func()
 }
@@ -84,17 +85,43 @@ func (c *nativeTestClient) send(id int, method string, params any) {
 
 func (c *nativeTestClient) wait(id int) Message {
 	c.t.Helper()
+	return c.take(func(m Message) bool {
+		n, ok := m["id"].(float64)
+		return ok && int(n) == id
+	}, id)
+}
+
+// waitNotification reads messages until one with the given method
+// arrives (e.g. textDocument/publishDiagnostics). Non-matching messages
+// are stashed for later wait/waitNotification calls.
+func (c *nativeTestClient) waitNotification(method string) Message {
+	c.t.Helper()
+	return c.take(func(m Message) bool { return text(m["method"]) == method }, -1)
+}
+
+func (c *nativeTestClient) take(pred func(Message) bool, id int) Message {
+	c.t.Helper()
+	for i, m := range c.stash {
+		if pred(m) {
+			c.stash = append(c.stash[:i], c.stash[i+1:]...)
+			return m
+		}
+	}
 	timer := time.NewTimer(60 * time.Second)
 	defer timer.Stop()
 	for {
 		select {
 		case m := <-c.responses:
-			if n, ok := m["id"].(float64); ok && int(n) == id {
+			if m["method"] != nil && m["id"] != nil {
+				// Server-initiated request: answer it, never a reply
+				// to one of our requests.
+				c.w.Write(Message{"jsonrpc": "2.0", "id": m["id"], "result": nil})
+				continue
+			}
+			if pred(m) {
 				return m
 			}
-			if m["method"] != nil && m["id"] != nil {
-				c.w.Write(Message{"jsonrpc": "2.0", "id": m["id"], "result": nil})
-			}
+			c.stash = append(c.stash, m)
 		case <-timer.C:
 			c.t.Fatalf("timed out waiting for LSP response %d", id)
 		}
