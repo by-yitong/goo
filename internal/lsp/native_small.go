@@ -1,0 +1,575 @@
+// Native implementations of the small LSP methods: foldingRange,
+// documentHighlight, selectionRange and signatureHelp.
+//
+// These work directly on the .goo analysis (AST + types.Info + Engine),
+// so positions are source positions and need no sourcemap round trip.
+// A handler returns false whenever it cannot answer, and the request
+// falls back to gopls.
+package lsp
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+	"goo/internal/compiler"
+	"goo/internal/sourcemap"
+	"sort"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+func init() {
+	registerNative("textDocument/foldingRange", nativeFoldingRange)
+	registerNative("textDocument/documentHighlight", nativeDocumentHighlight)
+	registerNative("textDocument/selectionRange", nativeSelectionRange)
+	registerNative("textDocument/signatureHelp", nativeSignatureHelp)
+}
+
+// nativeDoc is the shared input of the small native handlers: the analysed
+// file plus the document text the client sent (which may be newer than the
+// last analysis, but handle() already waited for a fresh analysis).
+type nativeDoc struct {
+	f      *compiler.File
+	source string
+}
+
+func nativeDocOf(s *Server, m Message) (nativeDoc, bool) {
+	params := obj(m["params"])
+	uri := text(obj(params["textDocument"])["uri"])
+	if uri == "" {
+		return nativeDoc{}, false
+	}
+	f := s.completionFile(uri)
+	if f == nil || f.AST == nil || f.Token == nil {
+		return nativeDoc{}, false
+	}
+	source := s.Documents[Path(uri)]
+	if source == "" {
+		source = f.Source
+	}
+	return nativeDoc{f: f, source: source}, true
+}
+
+func (d nativeDoc) at(pos token.Pos) sourcemap.Position {
+	return sourcemap.At(d.source, d.f.Token.Offset(pos))
+}
+
+func (d nativeDoc) rng(start, end token.Pos) sourcemap.Range {
+	return sourcemap.Range{Start: d.at(start), End: d.at(end)}
+}
+
+// identEndOff returns the end offset of the identifier starting at start.
+// Lowering may have renamed the identifier in the AST (Goo_ prefix), so the
+// AST node's End() overshoots the source spelling; scanning the source text
+// gives the real span.
+func identEndOff(source string, start int) int {
+	end := start
+	for end < len(source) {
+		r, n := utf8.DecodeRuneInString(source[end:])
+		if r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			end += n
+		} else {
+			break
+		}
+	}
+	return end
+}
+
+func identSpan(d nativeDoc, id *ast.Ident) (int, int) {
+	start := d.f.Token.Offset(id.Pos())
+	return start, identEndOff(d.source, start)
+}
+
+// nodeOffsets returns the source byte range of n, or ok=false when the node
+// is synthetic (NoPos) or outside the source text.
+func nodeOffsets(d nativeDoc, n ast.Node) (int, int, bool) {
+	if n == nil || !n.Pos().IsValid() || !n.End().IsValid() {
+		return 0, 0, false
+	}
+	start := d.f.Token.Offset(n.Pos())
+	end := d.f.Token.Offset(n.End())
+	if start < 0 || end < start || end > len(d.source) {
+		return 0, 0, false
+	}
+	if _, ok := n.(*ast.Ident); ok {
+		end = identEndOff(d.source, start)
+	}
+	return start, end, true
+}
+
+// ---------------------------------------------------------------------------
+// foldingRange
+// ---------------------------------------------------------------------------
+
+func nativeFoldingRange(s *Server, m Message) (bool, error) {
+	d, ok := nativeDocOf(s, m)
+	if !ok {
+		return false, nil
+	}
+	type fold struct {
+		start, end int
+		kind       string
+	}
+	seen := map[[2]int]bool{}
+	folds := []fold{}
+	add := func(startPos, endPos token.Pos, kind string) {
+		if !startPos.IsValid() || !endPos.IsValid() {
+			return
+		}
+		sl := d.f.Token.Position(startPos).Line - 1
+		el := d.f.Token.Position(endPos).Line - 1
+		if el <= sl {
+			return
+		}
+		if key := [2]int{sl, el}; seen[key] {
+			return
+		} else {
+			seen[key] = true
+		}
+		folds = append(folds, fold{sl, el, kind})
+	}
+	ast.Inspect(d.f.AST, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.BlockStmt:
+			add(n.Lbrace, n.Rbrace, "")
+		case *ast.StructType:
+			if n.Fields != nil {
+				add(n.Fields.Opening, n.Fields.Closing, "")
+			}
+		case *ast.InterfaceType:
+			if n.Methods != nil {
+				add(n.Methods.Opening, n.Methods.Closing, "")
+			}
+		case *ast.CompositeLit:
+			add(n.Lbrace, n.Rbrace, "")
+		case *ast.GenDecl:
+			if n.Lparen.IsValid() {
+				kind := ""
+				if n.Tok == token.IMPORT {
+					kind = "imports"
+				}
+				add(n.Lparen, n.Rparen, kind)
+			}
+		}
+		return true
+	})
+	// Named-parameter groups { ... } in declarations.
+	for _, g := range d.f.Ext.Groups {
+		add(g.Open, g.Close, "")
+	}
+	// Multi-line comments (block comments and runs of line comments).
+	for _, cg := range d.f.AST.Comments {
+		add(cg.Pos(), cg.End(), "comment")
+	}
+	sort.Slice(folds, func(i, j int) bool {
+		if folds[i].start != folds[j].start {
+			return folds[i].start < folds[j].start
+		}
+		return folds[i].end < folds[j].end
+	})
+	out := []any{}
+	for _, f := range folds {
+		m := map[string]any{"startLine": f.start, "endLine": f.end}
+		if f.kind != "" {
+			m["kind"] = f.kind
+		}
+		out = append(out, m)
+	}
+	return true, s.replyResult(m, out)
+}
+
+// ---------------------------------------------------------------------------
+// documentHighlight
+// ---------------------------------------------------------------------------
+
+func nativeDocumentHighlight(s *Server, m Message) (bool, error) {
+	d, ok := nativeDocOf(s, m)
+	if !ok {
+		return false, nil
+	}
+	params := obj(m["params"])
+	off := sourcemap.Offset(d.source, decodePosition(params["position"]))
+	if d.f.Info == nil {
+		return nativeHighlightLexical(s, m, d, off)
+	}
+	// Find the object denoted by the identifier under the cursor.
+	var target types.Object
+	contains := func(id *ast.Ident) bool {
+		start, end := identSpan(d, id)
+		return start <= off && off <= end
+	}
+	for id, o := range d.f.Info.Defs {
+		if o != nil && contains(id) {
+			target = o
+			break
+		}
+	}
+	if target == nil {
+		for id, o := range d.f.Info.Uses {
+			if o != nil && contains(id) {
+				target = o
+				break
+			}
+		}
+	}
+	if target == nil {
+		return false, nil
+	}
+	// Declarations and write operations are kind Write (3); other uses are
+	// kind Read (2).
+	written := map[token.Pos]bool{}
+	for id := range d.f.Info.Defs {
+		written[id.Pos()] = true
+	}
+	ast.Inspect(d.f.AST, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range n.Lhs {
+				if id, ok := lhs.(*ast.Ident); ok {
+					written[id.Pos()] = true
+				}
+			}
+		case *ast.IncDecStmt:
+			if id, ok := n.X.(*ast.Ident); ok {
+				written[id.Pos()] = true
+			}
+		}
+		return true
+	})
+	type hit struct {
+		start, end int
+		kind       int
+	}
+	hits := []hit{}
+	seen := map[token.Pos]bool{}
+	collect := func(id *ast.Ident, o types.Object) {
+		if o != target || seen[id.Pos()] {
+			return
+		}
+		seen[id.Pos()] = true
+		start, end := identSpan(d, id)
+		kind := 2
+		if written[id.Pos()] {
+			kind = 3
+		}
+		hits = append(hits, hit{start, end, kind})
+	}
+	for id, o := range d.f.Info.Defs {
+		collect(id, o)
+	}
+	for id, o := range d.f.Info.Uses {
+		collect(id, o)
+	}
+	sort.Slice(hits, func(i, j int) bool { return hits[i].start < hits[j].start })
+	out := []any{}
+	for _, h := range hits {
+		out = append(out, map[string]any{
+			"range": sourcemap.Range{Start: sourcemap.At(d.source, h.start), End: sourcemap.At(d.source, h.end)},
+			"kind":  h.kind,
+		})
+	}
+	return true, s.replyResult(m, out)
+}
+
+// nativeHighlightLexical is the fallback when there is no type info: match
+// by name only, all occurrences kind Read.
+func nativeHighlightLexical(s *Server, m Message, d nativeDoc, off int) (bool, error) {
+	name := ""
+	start := off
+	for start > 0 {
+		r, n := utf8.DecodeLastRuneInString(d.source[:start])
+		if r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			start -= n
+		} else {
+			break
+		}
+	}
+	end := identEndOff(d.source, start)
+	if end == start {
+		return false, nil
+	}
+	name = d.source[start:end]
+	if off < start || off > end {
+		return false, nil
+	}
+	type hit struct{ start, end int }
+	hits := []hit{}
+	ast.Inspect(d.f.AST, func(n ast.Node) bool {
+		if id, ok := n.(*ast.Ident); ok {
+			if id.Name == name || strings.TrimPrefix(id.Name, "Goo_") == name {
+				a, b := identSpan(d, id)
+				hits = append(hits, hit{a, b})
+			}
+		}
+		return true
+	})
+	sort.Slice(hits, func(i, j int) bool { return hits[i].start < hits[j].start })
+	out := []any{}
+	for _, h := range hits {
+		out = append(out, map[string]any{
+			"range": sourcemap.Range{Start: sourcemap.At(d.source, h.start), End: sourcemap.At(d.source, h.end)},
+			"kind":  2,
+		})
+	}
+	return true, s.replyResult(m, out)
+}
+
+// ---------------------------------------------------------------------------
+// selectionRange
+// ---------------------------------------------------------------------------
+
+func nativeSelectionRange(s *Server, m Message) (bool, error) {
+	d, ok := nativeDocOf(s, m)
+	if !ok {
+		return false, nil
+	}
+	params := obj(m["params"])
+	positions := []any{}
+	if ps, ok := params["positions"].([]any); ok {
+		positions = ps
+	} else if p, ok := params["position"]; ok {
+		positions = []any{p}
+	}
+	out := []any{}
+	for _, p := range positions {
+		off := sourcemap.Offset(d.source, decodePosition(p))
+		// ast.Inspect visits parents before children, so the collected
+		// chain runs outer -> inner; reverse it below.
+		type span struct{ start, end int }
+		chain := []span{}
+		ast.Inspect(d.f.AST, func(n ast.Node) bool {
+			start, end, ok := nodeOffsets(d, n)
+			if !ok {
+				return true
+			}
+			if start <= off && off <= end {
+				chain = append(chain, span{start, end})
+			}
+			return true
+		})
+		if len(chain) == 0 {
+			return false, nil
+		}
+		inner := []span{}
+		for i := len(chain) - 1; i >= 0; i-- {
+			if len(inner) > 0 && inner[len(inner)-1] == chain[i] {
+				continue // identical range to the inner node: keep innermost
+			}
+			inner = append(inner, chain[i])
+		}
+		var cur any
+		for i := len(inner) - 1; i >= 0; i-- {
+			r := sourcemap.Range{Start: sourcemap.At(d.source, inner[i].start), End: sourcemap.At(d.source, inner[i].end)}
+			node := map[string]any{"range": r}
+			if cur != nil {
+				node["parent"] = cur
+			}
+			cur = node
+		}
+		out = append(out, cur)
+	}
+	return true, s.replyResult(m, out)
+}
+
+// ---------------------------------------------------------------------------
+// signatureHelp
+// ---------------------------------------------------------------------------
+
+// sigParam is one declared parameter of a goo function, in declaration order.
+type sigParam struct {
+	name  string
+	named bool
+}
+
+func nativeSignatureHelp(s *Server, m Message) (bool, error) {
+	d, ok := nativeDocOf(s, m)
+	if !ok {
+		return false, nil
+	}
+	params := obj(m["params"])
+	off := sourcemap.Offset(d.source, decodePosition(params["position"]))
+	// Innermost call whose parentheses (or trailing block) contain the cursor.
+	// Walk f.Original, not f.AST: lowering rewrites result-returning calls
+	// with named arguments into an IIFE wrapper with NoPos parentheses, but
+	// the original call node keeps its real parens and KeyValueExpr args.
+	var best *ast.CallExpr
+	bestSpan := 0
+	bestTrailing := false
+	for _, x := range d.f.Original {
+		c, ok := x.(*ast.CallExpr)
+		if !ok || !c.Lparen.IsValid() || !c.Rparen.IsValid() {
+			continue
+		}
+		lp := d.f.Token.Offset(c.Lparen)
+		rp := d.f.Token.Offset(c.Rparen)
+		inside, trailing := false, false
+		if lp < off && off <= rp {
+			inside = true
+		} else if lit, ok := d.f.Ext.Trailing[c]; ok {
+			if ls, le, ok2 := nodeOffsets(d, lit); ok2 && ls <= off && off <= le {
+				inside, trailing = true, true
+			}
+		}
+		if inside && (best == nil || rp-lp < bestSpan) {
+			best, bestSpan, bestTrailing = c, rp-lp, trailing
+		}
+	}
+	if best == nil {
+		return false, nil
+	}
+	fn := callSource(d.f, best)
+	if fn == nil {
+		return false, nil
+	}
+	// Declared parameters in order; the named group comes last.
+	plist := []sigParam{}
+	for _, field := range fn.Decl.Type.Params.List {
+		_, named := fn.File.Ext.Named[field]
+		for _, name := range field.Names {
+			plist = append(plist, sigParam{name.Name, named})
+		}
+	}
+	active := 0
+	if bestTrailing {
+		active = len(plist) - 1
+	} else {
+		active = nativeActiveParameter(d.source, d.f.Token.Offset(best.Lparen), off, plist)
+	}
+	if active < 0 {
+		active = 0
+	}
+	if len(plist) > 0 && active >= len(plist) {
+		active = len(plist) - 1
+	}
+	paramsOut := []any{}
+	for _, p := range plist {
+		paramsOut = append(paramsOut, map[string]any{"label": p.name})
+	}
+	sig := map[string]any{"label": sourceSignature(fn), "parameters": paramsOut}
+	result := map[string]any{
+		"signatures":      []any{sig},
+		"activeSignature": 0,
+		"activeParameter": active,
+	}
+	return true, s.replyResult(m, result)
+}
+
+// nativeActiveParameter maps the cursor to a declared parameter index. A
+// "name:" argument maps to the declared index of that name; a positional
+// argument maps to the next ordinary parameter in order.
+func nativeActiveParameter(source string, lparen, off int, plist []sigParam) int {
+	declared := func(name string) int {
+		for i, p := range plist {
+			if p.name == name {
+				return i
+			}
+		}
+		return -1
+	}
+	// Split the text between '(' and the cursor at top-level commas.
+	segments := []string{}
+	depth := 0
+	segStart := lparen + 1
+	i := lparen + 1
+	end := min(off, len(source))
+	for i < end {
+		c := source[i]
+		switch c {
+		case '(', '[', '{':
+			depth++
+			i++
+		case ')', ']', '}':
+			depth--
+			i++
+		case '"', '\'', '`':
+			i = skipLiteral(source, i, c)
+		case '/':
+			if i+1 < end && source[i+1] == '/' {
+				for i < end && source[i] != '\n' {
+					i++
+				}
+			} else if i+1 < end && source[i+1] == '*' {
+				i += 2
+				for i+1 < end && !(source[i] == '*' && source[i+1] == '/') {
+					i++
+				}
+				i += 2
+			} else {
+				i++
+			}
+		case ',':
+			if depth == 0 {
+				segments = append(segments, source[segStart:i])
+				segStart = i + 1
+			}
+			i++
+		default:
+			i++
+		}
+	}
+	segments = append(segments, source[segStart:end])
+	// Index of a "name:" segment, or -1.
+	labelIndex := func(seg string) int {
+		seg = strings.TrimSpace(seg)
+		j := 0
+		for j < len(seg) {
+			r, n := utf8.DecodeRuneInString(seg[j:])
+			if r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+				j += n
+			} else {
+				break
+			}
+		}
+		if j == 0 {
+			return -1
+		}
+		rest := strings.TrimSpace(seg[j:])
+		if !strings.HasPrefix(rest, ":") {
+			return -1
+		}
+		return declared(seg[:j])
+	}
+	ordinary := 0 // next ordinary parameter index
+	for k, seg := range segments {
+		if k == len(segments)-1 {
+			// Current (partial) segment: the parameter being filled.
+			if idx := labelIndex(seg); idx >= 0 {
+				return idx
+			}
+			return ordinary
+		}
+		if idx := labelIndex(seg); idx >= 0 {
+			continue
+		}
+		ordinary++
+	}
+	return 0
+}
+
+// skipLiteral returns the offset just past the string/rune literal starting
+// at i (source[i] is the quote).
+func skipLiteral(source string, i int, quote byte) int {
+	i++
+	if quote == '`' {
+		for i < len(source) && source[i] != '`' {
+			i++
+		}
+		if i < len(source) {
+			i++
+		}
+		return i
+	}
+	for i < len(source) {
+		if source[i] == '\\' {
+			i += 2
+			continue
+		}
+		if source[i] == quote || source[i] == '\n' {
+			i++
+			return i
+		}
+		i++
+	}
+	return i
+}
