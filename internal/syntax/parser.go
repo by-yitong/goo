@@ -804,6 +804,13 @@ func (p *parser) parseStructType() *ast.StructType {
 	}
 
 	pos := p.expect(token.STRUCT)
+	return p.parseStructFields(pos)
+}
+
+// parseStructFields parses the `{ ... }` field list of a struct type whose
+// `struct` keyword sits at structPos. Shared by parseStructType and the
+// `struct Name { ... }` declaration shorthand.
+func (p *parser) parseStructFields(structPos token.Pos) *ast.StructType {
 	lbrace := p.expect(token.LBRACE)
 	var list []*ast.Field
 	for p.tok == token.IDENT || p.tok == token.MUL || p.tok == token.LPAREN {
@@ -815,13 +822,62 @@ func (p *parser) parseStructType() *ast.StructType {
 	rbrace := p.expect(token.RBRACE)
 
 	return &ast.StructType{
-		Struct: pos,
+		Struct: structPos,
 		Fields: &ast.FieldList{
 			Opening: lbrace,
 			List:    list,
 			Closing: rbrace,
 		},
 	}
+}
+
+// parseStructDecl parses the `struct Name { ... }` declaration shorthand,
+// equivalent to `type Name struct { ... }`. It lowers to the same GenDecl a
+// type declaration would produce, so the rest of the pipeline needs no
+// special case; the shorthand origin is recorded in ext.StructShorthand
+// for the formatter.
+func (p *parser) parseStructDecl() *ast.GenDecl {
+	if p.trace {
+		defer un(trace(p, "StructDecl"))
+	}
+
+	doc := p.leadComment
+	pos := p.expect(token.STRUCT)
+	name := p.parseIdent()
+	spec := &ast.TypeSpec{Name: name, Type: p.parseStructFields(pos)}
+	p.ext.StructShorthand[spec] = pos
+	spec.Comment = p.expectSemi()
+
+	return &ast.GenDecl{
+		Doc:    doc,
+		TokPos: pos,
+		Tok:    token.TYPE,
+		Specs:  []ast.Spec{spec},
+	}
+}
+
+// isStructDecl reports whether the `struct` at the current position starts
+// a `struct Name { ... }` declaration rather than an anonymous struct type:
+// the next two tokens must be an identifier and `{`. An anonymous struct
+// type never has an identifier after `struct`, so this is unambiguous.
+func (p *parser) isStructDecl() bool {
+	s := p.scanner
+	for i := 0; i < 2; i++ {
+		var tok token.Token
+		for {
+			_, tok, _ = s.Scan()
+			if tok != token.COMMENT {
+				break
+			}
+		}
+		if i == 0 && tok != token.IDENT {
+			return false
+		}
+		if i == 1 && tok != token.LBRACE {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *parser) parsePointerType() *ast.StarExpr {
@@ -2572,6 +2628,13 @@ func (p *parser) parseStmt() (s ast.Stmt) {
 		defer un(trace(p, "Statement"))
 	}
 
+	// `struct Name { ... }` is a local type declaration; an anonymous
+	// struct type or literal never has an identifier after `struct`.
+	if p.tok == token.STRUCT && p.isStructDecl() {
+		s = &ast.DeclStmt{Decl: p.parseDecl(stmtStart)}
+		return s
+	}
+
 	switch p.tok {
 	case token.CONST, token.TYPE, token.VAR:
 		s = &ast.DeclStmt{Decl: p.parseDecl(stmtStart)}
@@ -2981,6 +3044,14 @@ func (p *parser) parseDecl(sync map[token.Token]bool) ast.Decl {
 				}
 			}
 			return decl
+		case token.STRUCT:
+			decl := p.parseStructDecl()
+			for _, spec := range decl.Specs {
+				if ts, ok := spec.(*ast.TypeSpec); ok {
+					p.ext.PublicTypes[ts] = pos
+				}
+			}
+			return decl
 		case token.VAR, token.CONST:
 			decl := p.parseGenDecl(p.tok, p.parseValueSpec)
 			for _, spec := range decl.Specs {
@@ -3005,6 +3076,9 @@ func (p *parser) parseDecl(sync map[token.Token]bool) ast.Decl {
 
 	case token.TYPE:
 		f = p.parseTypeSpec
+
+	case token.STRUCT:
+		return p.parseStructDecl()
 
 	case token.FUNC:
 		return p.parseFuncDecl()
