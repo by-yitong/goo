@@ -2,7 +2,7 @@ package main
 
 import "fmt"
 import "errors"
-import "utils"
+import "basic/utils"
 
 pub func 绘制线条(x int, y int, {width int = 1, color string = "black"}) {
     fmt.Printf("(%d,%d) width=%d color=%s\n", x, y, width, color)
@@ -36,6 +36,6 @@ func main() {
     value, err := 演示()
     fmt.Println(value, err)
 
-    utils
+    fmt.Println(utils.获取数据())
 }
 

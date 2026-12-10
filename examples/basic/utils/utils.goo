@@ -1,5 +1,5 @@
 package utils
 
-pub func 获取数据() {
-    
+pub func 获取数据() string {
+    return "工具数据"
 }
