@@ -12,5 +12,19 @@
     {
       "include": "source.go"
     }
-  ]
+  ],
+  "injections": {
+    "L:source.goo -comment -string": {
+      "patterns": [
+        {
+          "name": "keyword.control.goo",
+          "match": "\\b(pub|catch|yield)\\b"
+        },
+        {
+          "name": "keyword.operator.error.goo",
+          "match": "\\?"
+        }
+      ]
+    }
+  }
 }
