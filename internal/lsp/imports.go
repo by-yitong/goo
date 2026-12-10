@@ -175,7 +175,7 @@ func (s *Server) rebuildImports(value any, uri string) any {
 }
 func syntaxImports(source string) (*ast.File, *token.FileSet, error) {
 	fs := token.NewFileSet()
-	a, err := parser.ParseFile(fs, "source.goo", source, parser.ImportsOnly)
+	a, err := parser.ParseFile(fs, "source.goo", source, parser.ImportsOnly|parser.ParseComments)
 	return a, fs, err
 }
 func lexical(text string) string {

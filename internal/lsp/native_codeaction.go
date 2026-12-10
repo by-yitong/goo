@@ -15,13 +15,17 @@ import (
 	"go/ast"
 	"go/scanner"
 	"go/token"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+
+	"golang.org/x/mod/modfile"
 
 	"goo/internal/compiler"
 	"goo/internal/sourcemap"
@@ -91,6 +95,13 @@ type importSpec struct {
 	// name is the explicit local name from the source: an alias, "." or
 	// "_". Empty means the package's declared name.
 	name string
+	// doc are the comment lines that preceded the spec inside the
+	// import block (its doc comment, or a free-floating comment line
+	// before it); line is a trailing comment on the spec's own line.
+	// Both keep the original comment text verbatim, markers included,
+	// so organizing imports never silently drops a comment.
+	doc  []string
+	line string
 }
 
 // importGroup splits imports goimports-style: standard library first
@@ -113,16 +124,52 @@ func renderImportSpec(sp importSpec) string {
 	return strconv.Quote(sp.path)
 }
 
+// writeComment writes one comment group (possibly multi-line) with
+// prefix before every non-empty line, preserving the original text.
+func writeComment(b *strings.Builder, prefix, text string) {
+	for _, line := range strings.Split(text, "\n") {
+		if line == "" {
+			b.WriteString("\n")
+		} else {
+			b.WriteString(prefix + line + "\n")
+		}
+	}
+}
+
+// renderImportLine renders one spec with its trailing comment when the
+// comment fits on the same line; a multi-line trailing comment is
+// emitted underneath by the caller instead.
+func renderImportLine(sp importSpec, indent string) string {
+	line := indent + renderImportSpec(sp)
+	if sp.line != "" && !strings.Contains(sp.line, "\n") {
+		line += " " + sp.line
+	}
+	return line
+}
+
 // renderImportDecl renders the kept specs as one import declaration,
-// stdlib group first, a blank line between groups. The result ends with a
-// newline; the caller consumes the newline that follows the replaced span
-// so the two do not double up.
-func renderImportDecl(specs []importSpec) string {
+// stdlib group first, a blank line between groups. Comments travel with
+// their spec (doc above, trailing on the same line) and comments left
+// after the last spec stay at the end of the block. The result ends with
+// a newline; the caller consumes the newline that follows the replaced
+// span so the two do not double up.
+func renderImportDecl(specs []importSpec, tail []string) string {
 	if len(specs) == 0 {
 		return ""
 	}
 	if len(specs) == 1 {
-		return "import " + renderImportSpec(specs[0]) + "\n"
+		var b strings.Builder
+		for _, c := range specs[0].doc {
+			writeComment(&b, "", c)
+		}
+		b.WriteString("import " + renderImportLine(specs[0], "") + "\n")
+		if strings.Contains(specs[0].line, "\n") {
+			writeComment(&b, "", specs[0].line)
+		}
+		for _, c := range tail {
+			writeComment(&b, "", c)
+		}
+		return b.String()
 	}
 	var b strings.Builder
 	b.WriteString("import (\n")
@@ -134,10 +181,69 @@ func renderImportDecl(specs []importSpec) string {
 			}
 			group = g
 		}
-		b.WriteString("\t" + renderImportSpec(sp) + "\n")
+		for _, c := range sp.doc {
+			writeComment(&b, "\t", c)
+		}
+		b.WriteString(renderImportLine(sp, "\t") + "\n")
+		if strings.Contains(sp.line, "\n") {
+			writeComment(&b, "\t", sp.line)
+		}
+	}
+	for _, c := range tail {
+		writeComment(&b, "\t", c)
 	}
 	b.WriteString(")\n")
 	return b.String()
+}
+
+// importComments splits the comment groups inside the import span into
+// the comments that travel with each spec and the comments left after
+// the last spec (kept at the end of the block). A comment on the same
+// line as a spec, after it, is that spec's trailing comment; any other
+// comment before a spec is that spec's doc comment (a comment on the
+// `import (` line lands here too, above the first spec). Comments
+// outside the replaced span are skipped: they survive untouched because
+// the edit never covers them. Text is sliced from the source, so markers
+// and formatting stay verbatim.
+func importComments(source string, tf *token.File, a *ast.File, decls []*ast.GenDecl, specs []*ast.ImportSpec) (docOf map[*ast.ImportSpec][]string, lineOf map[*ast.ImportSpec]string, tail []string) {
+	docOf = map[*ast.ImportSpec][]string{}
+	lineOf = map[*ast.ImportSpec]string{}
+	spanStart := tf.Offset(decls[0].Pos())
+	spanEnd := tf.Offset(decls[len(decls)-1].End())
+	if a == nil {
+		return docOf, lineOf, nil
+	}
+	for _, g := range a.Comments {
+		gStart := tf.Offset(g.Pos())
+		gEnd := tf.Offset(g.End())
+		if gStart < spanStart || gEnd > spanEnd {
+			continue
+		}
+		text := source[gStart:gEnd]
+		trailing := false
+		for _, s := range specs {
+			if tf.Line(g.Pos()) == tf.Line(s.End()) && gStart > tf.Offset(s.End()) {
+				lineOf[s] = text
+				trailing = true
+				break
+			}
+		}
+		if trailing {
+			continue
+		}
+		attached := false
+		for _, s := range specs {
+			if gEnd < tf.Offset(s.Pos()) {
+				docOf[s] = append(docOf[s], text)
+				attached = true
+				break
+			}
+		}
+		if !attached {
+			tail = append(tail, text)
+		}
+	}
+	return docOf, lineOf, tail
 }
 
 // usedSelectorNames scans the source for identifiers used as a selector
@@ -192,6 +298,9 @@ func pathBase(path string) string {
 // import declarations (remove unused, drop duplicates, sort stdlib-first),
 // or nil when nothing changes. The edit replaces the whole span from the
 // first import declaration to the last, so the result is one tidy block.
+// Comments inside the block travel with their spec (doc above, trailing
+// on the same line) or stay at the end of the block; a comment attached
+// to a removed spec goes away with it, like goimports.
 func organizeImportEdits(f *compiler.File, source string) []any {
 	a, fs, _ := syntaxImports(source)
 	if a == nil {
@@ -207,6 +316,15 @@ func organizeImportEdits(f *compiler.File, source string) []any {
 	if len(decls) == 0 {
 		return nil
 	}
+	var allSpecs []*ast.ImportSpec
+	for _, g := range decls {
+		for _, s := range g.Specs {
+			if im, ok := s.(*ast.ImportSpec); ok {
+				allSpecs = append(allSpecs, im)
+			}
+		}
+	}
+	docOf, lineOf, tail := importComments(source, tf, a, decls, allSpecs)
 	used := usedSelectorNames(source)
 	kept := []importSpec{}
 	seen := map[string]bool{}
@@ -241,7 +359,7 @@ func organizeImportEdits(f *compiler.File, source string) []any {
 				removed = true
 				continue
 			}
-			kept = append(kept, importSpec{path: p, name: name})
+			kept = append(kept, importSpec{path: p, name: name, doc: docOf[im], line: lineOf[im]})
 		}
 	}
 	desired := append([]importSpec{}, kept...)
@@ -265,7 +383,7 @@ func organizeImportEdits(f *compiler.File, source string) []any {
 	start := tf.Offset(decls[0].Pos())
 	declEnd := tf.Offset(decls[len(decls)-1].End())
 	end := declEnd
-	replacement := renderImportDecl(desired)
+	replacement := renderImportDecl(desired, tail)
 	if replacement == "" {
 		// The whole block goes away: swallow the blank lines around it
 		// (only whole blank lines, never the newline that ends the
@@ -319,9 +437,10 @@ func validIdent(name string) bool {
 
 // importCandidates finds every importable package whose declared name is
 // `name`: module packages (the same data source_completion uses for import
-// paths), packages already imported somewhere in the module, and the
-// standard library. The caller only offers a fix when exactly one
-// candidate comes back.
+// paths), packages already imported somewhere in the module, required
+// third-party dependencies even when nothing in the module imports them
+// yet, and the standard library. The caller only offers a fix when
+// exactly one candidate comes back.
 func importCandidates(f *compiler.File, name string) []importCandidate {
 	byPath := map[string]importCandidate{}
 	if f != nil && f.Engine != nil {
@@ -335,6 +454,9 @@ func importCandidates(f *compiler.File, name string) []importCandidate {
 				byPath[path] = importCandidate{path: path, name: pkg.Name()}
 			}
 		}
+	}
+	for _, cand := range thirdPartyCandidates(moduleRootForFile(f), name) {
+		byPath[cand.path] = cand
 	}
 	for _, cand := range stdlibCandidates(name) {
 		byPath[cand.path] = cand
@@ -507,6 +629,150 @@ func stdlibCandidates(name string) []importCandidate {
 	stdlibIndex.Lock()
 	defer stdlibIndex.Unlock()
 	return stdlibIndex.byName[name]
+}
+
+// ---------------------------------------------------------------------------
+// Third-party dependency index (for the missing-import candidates)
+// ---------------------------------------------------------------------------
+
+// Packages from the module's go.mod require list that no file in the
+// module imports yet are invisible to both projectPackages and
+// Engine.Imported, so they need their own index: one background
+// `go list <mod>/...` per module root, keyed by the go.mod mtime so an
+// edited require list refreshes it. GOPROXY=off keeps a module that is
+// not in the cache from stalling on the network; -e still lists the
+// modules that are cached.
+var thirdPartyIndex struct {
+	sync.Mutex
+	byRoot map[string]*thirdPartyEntry
+}
+
+type thirdPartyEntry struct {
+	started bool
+	ready   bool
+	modTime time.Time
+	byName  map[string][]importCandidate
+}
+
+func ensureThirdPartyIndex(root string) {
+	if root == "" {
+		return
+	}
+	fi, err := os.Stat(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return
+	}
+	modTime := fi.ModTime()
+	thirdPartyIndex.Lock()
+	if thirdPartyIndex.byRoot == nil {
+		thirdPartyIndex.byRoot = map[string]*thirdPartyEntry{}
+	}
+	if e := thirdPartyIndex.byRoot[root]; e != nil && e.started && e.modTime.Equal(modTime) {
+		thirdPartyIndex.Unlock()
+		return
+	}
+	e := &thirdPartyEntry{started: true, modTime: modTime}
+	thirdPartyIndex.byRoot[root] = e
+	thirdPartyIndex.Unlock()
+	go loadThirdPartyIndex(root, modTime, e)
+}
+
+func loadThirdPartyIndex(root string, modTime time.Time, entry *thirdPartyEntry) {
+	byName := map[string][]importCandidate{}
+	if mods := goModRequires(root); len(mods) > 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		args := []string{"list", "-e", "-f", "{{.ImportPath}} {{.Name}}"}
+		for _, m := range mods {
+			args = append(args, m+"/...")
+		}
+		cmd := exec.CommandContext(ctx, "go", args...)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "GOPROXY=off")
+		if out, err := cmd.Output(); err == nil {
+			for _, line := range strings.Split(string(out), "\n") {
+				fields := strings.Fields(line)
+				if len(fields) != 2 || fields[1] == "" || fields[1] == "main" {
+					continue
+				}
+				if isInternalPath(fields[0]) {
+					continue
+				}
+				byName[fields[1]] = append(byName[fields[1]], importCandidate{path: fields[0], name: fields[1]})
+			}
+		}
+	}
+	thirdPartyIndex.Lock()
+	// A newer go.mod may have replaced this entry while loading; only
+	// publish into the entry this load belongs to.
+	if entry.modTime.Equal(modTime) {
+		entry.byName = byName
+		entry.ready = true
+	}
+	thirdPartyIndex.Unlock()
+}
+
+func thirdPartyIndexReady(root string) bool {
+	thirdPartyIndex.Lock()
+	defer thirdPartyIndex.Unlock()
+	if e := thirdPartyIndex.byRoot[root]; e != nil {
+		return e.ready
+	}
+	return false
+}
+
+func thirdPartyCandidates(root, name string) []importCandidate {
+	ensureThirdPartyIndex(root)
+	thirdPartyIndex.Lock()
+	defer thirdPartyIndex.Unlock()
+	if e := thirdPartyIndex.byRoot[root]; e != nil {
+		return e.byName[name]
+	}
+	return nil
+}
+
+// goModRequires returns every module path in the root go.mod's require
+// list (direct and indirect), except the main module itself.
+func goModRequires(root string) []string {
+	data, err := os.ReadFile(filepath.Join(root, "go.mod"))
+	if err != nil {
+		return nil
+	}
+	mf, err := modfile.Parse(filepath.Join(root, "go.mod"), data, nil)
+	if err != nil {
+		return nil
+	}
+	mods := []string{}
+	main := ""
+	if mf.Module != nil {
+		main = mf.Module.Mod.Path
+	}
+	for _, r := range mf.Require {
+		if r.Mod.Path != "" && r.Mod.Path != main {
+			mods = append(mods, r.Mod.Path)
+		}
+	}
+	return mods
+}
+
+// moduleRootForFile walks up from the file's directory to the module root
+// (the directory holding go.mod). The engine does not record it, and the
+// file name is the absolute on-disk path.
+func moduleRootForFile(f *compiler.File) string {
+	if f == nil || f.Name == "" {
+		return ""
+	}
+	dir := filepath.Dir(f.Name)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
 }
 
 func isInternalPath(path string) bool {

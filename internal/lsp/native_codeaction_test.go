@@ -300,6 +300,123 @@ func TestNativeCodeActionAmbiguousImportOfferedNothing(t *testing.T) {
 	}
 }
 
+func TestNativeCodeActionOrganizeImportsKeepsComments(t *testing.T) {
+	dir := t.TempDir()
+	writeGoMod(t, dir, "example.com/ca")
+	source := "package main\n\nimport (\n\t// formatting helpers\n\t\"fmt\" // printing\n\t// doomed\n\t\"os\"\n\t\"strings\" // trimming\n\t// keep me\n)\n\nfunc main() {\n\tfmt.Println(\"ok\")\n\t_ = strings.TrimSpace(\" x \")\n}\n"
+	main := filepath.Join(dir, "main.goo")
+	if err := os.WriteFile(main, []byte(source), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if errs := compileErrors(t, dir); !hasErrorContaining(errs, "imported and not used") {
+		t.Fatalf("fixture should start with an unused-import error, got: %v", errs)
+	}
+	d := startDual(t, dir)
+	uri := URI(main)
+	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "goo", "version": 1, "text": source}})
+	_, n := d.request(t, 7, "textDocument/codeAction", codeActionParams(uri, source, []string{"source.organizeImports"}, nil))
+	action := findCodeAction(t, codeActionList(t, n), "source.organizeImports")
+	fixed := applyTextEdits(t, source, actionEdits(t, action, uri))
+	// The comments on the kept imports survive (doc above, trailing on
+	// the line, free-floating at the end of the block); the comment on
+	// the removed import goes away with it.
+	want := "package main\n\nimport (\n\t// formatting helpers\n\t\"fmt\" // printing\n\t\"strings\" // trimming\n\t// keep me\n)\n\nfunc main() {\n\tfmt.Println(\"ok\")\n\t_ = strings.TrimSpace(\" x \")\n}\n"
+	if fixed != want {
+		t.Fatalf("organize imports produced:\n%s\nwant:\n%s", fixed, want)
+	}
+	// The organized source still compiles.
+	if err := os.WriteFile(main, []byte(fixed), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if errs := compileErrors(t, dir); len(errs) != 0 {
+		t.Fatalf("organized source has errors: %v", errs)
+	}
+}
+
+func TestNativeCodeActionMissingImportThirdParty(t *testing.T) {
+	// github.com/mozillazg/go-pinyin is required by the module but no
+	// file imports it yet: the quickfix must still offer it. go.sum is
+	// written out so `go list` resolves the module from the cache
+	// without the network.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/ca\n\ngo 1.27\n\nrequire github.com/mozillazg/go-pinyin v0.21.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.sum"), []byte("github.com/mozillazg/go-pinyin v0.21.0 h1:Wo8/NT45z7P3er/9YSLHA3/kjZzbLz5hR7i+jGeIGao=\ngithub.com/mozillazg/go-pinyin v0.21.0/go.mod h1:iR4EnMMRXkfpFVV5FMi4FNB6wGq9NV6uDWbUuPhP4Yc=\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	source := "package main\n\nfunc main() { println(pinyin.LazyPinyin(\"你好\", pinyin.NewArgs())) }\n"
+	main := filepath.Join(dir, "main.goo")
+	if err := os.WriteFile(main, []byte(source), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if errs := compileErrors(t, dir); !hasErrorContaining(errs, "undefined: pinyin") {
+		t.Fatalf("fixture should start with undefined pinyin, got: %v", errs)
+	}
+	d := startDual(t, dir)
+	uri := URI(main)
+	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "goo", "version": 1, "text": source}})
+	// The third-party index loads in the background (warmed at server
+	// start); wait for it before asking, or the first request races it.
+	deadline := time.Now().Add(60 * time.Second)
+	for !thirdPartyIndexReady(dir) && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !thirdPartyIndexReady(dir) {
+		t.Fatal("third-party index did not load")
+	}
+	diags := []any{undefinedDiag(source, "pinyin")}
+	_, n := d.request(t, 7, "textDocument/codeAction", codeActionParams(uri, source, []string{"quickfix"}, diags))
+	action := findCodeAction(t, codeActionList(t, n), "quickfix")
+	if got := text(action["title"]); !strings.Contains(got, "github.com/mozillazg/go-pinyin") {
+		t.Fatalf("quickfix title %q should name the go-pinyin import", got)
+	}
+	fixed := applyTextEdits(t, source, actionEdits(t, action, uri))
+	// The declared name (pinyin) differs from the last path element
+	// (go-pinyin), so the fix carries an explicit alias.
+	if !strings.Contains(fixed, "\"github.com/mozillazg/go-pinyin\"") {
+		t.Fatalf("missing-import fix did not add the import:\n%s", fixed)
+	}
+	// The fixed source compiles and the undefined diagnostic is gone.
+	if err := os.WriteFile(main, []byte(fixed), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if errs := compileErrors(t, dir); len(errs) != 0 {
+		t.Fatalf("fixed source has errors: %v", errs)
+	}
+}
+
+func TestNativeCodeActionStdlibIndexWarmedUp(t *testing.T) {
+	// The stdlib index must be ready before the first quickfix request,
+	// not only after one: reset it, start a server, open a document, and
+	// check readiness without ever sending a codeAction request. A
+	// leftover load from an earlier test is drained first so the reset
+	// cannot race it.
+	waitStdlibIndex(t)
+	stdlibIndex.Lock()
+	stdlibIndex.started = false
+	stdlibIndex.ready = false
+	stdlibIndex.byName = nil
+	stdlibIndex.Unlock()
+	dir := t.TempDir()
+	writeGoMod(t, dir, "example.com/ca")
+	source := "package main\n\nfunc main() { fmt.Println(\"hi\") }\n"
+	main := filepath.Join(dir, "main.goo")
+	if err := os.WriteFile(main, []byte(source), 0644); err != nil {
+		t.Fatal(err)
+	}
+	c := startNativeTestServer(t, dir, true)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": source}})
+	deadline := time.Now().Add(60 * time.Second)
+	for !stdlibIndexReady() && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !stdlibIndexReady() {
+		t.Fatal("stdlib index was not warmed up before the first quickfix request")
+	}
+}
+
 func TestNativeCodeActionNoActionsFallsBack(t *testing.T) {
 	// With no organize work to do and no usable diagnostic, the native
 	// handler declines and the request is answered by gopls instead.

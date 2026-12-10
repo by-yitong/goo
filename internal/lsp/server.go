@@ -191,6 +191,12 @@ func (s *Server) start(params map[string]any) error {
 	return nil
 }
 func (s *Server) refresh() error {
+	// Warm the import-candidate indexes at startup / first analysis so
+	// the first quickfix already sees them: both load in the background
+	// from `go list`, and would otherwise only start when the first
+	// missing-import request arrives.
+	ensureStdlibIndex()
+	ensureThirdPartyIndex(s.Root)
 	s.AnalysisDirty = true
 	documents := map[string]string{}
 	for name, source := range s.Documents {
