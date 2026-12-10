@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,9 +22,6 @@ type lspClient struct {
 
 func testClient(t *testing.T) *lspClient {
 	t.Helper()
-	if _, err := exec.LookPath("gopls"); err != nil {
-		t.Skip("gopls is not installed")
-	}
 	root := t.TempDir()
 	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.com/live\n\ngo 1.27\n"), 0644); err != nil {
 		t.Fatal(err)
@@ -144,6 +140,33 @@ func requireLabel(t *testing.T, items []any, label string) {
 	}
 	t.Fatalf("missing completion %q: %#v", label, items)
 }
+
+func assertDefinitionSource(t *testing.T, message Message, uri, want, source string) {
+	t.Helper()
+	if message["error"] != nil {
+		t.Fatal(message)
+	}
+	result := message["result"]
+	if list, ok := result.([]any); ok {
+		if len(list) != 1 {
+			t.Fatalf("unexpected definitions: %#v", message)
+		}
+		result = list[0]
+	}
+	location := obj(result)
+	if location["targetUri"] != nil {
+		location["uri"] = location["targetUri"]
+		location["range"] = location["targetSelectionRange"]
+	}
+	if text(location["uri"]) != uri {
+		t.Fatalf("definition leaked internal URI: %#v; want %s", message, uri)
+	}
+	r := decodeRange(location["range"])
+	a, b := sourcemap.Offset(source, r.Start), sourcemap.Offset(source, r.End)
+	if source[a:b] != want {
+		t.Fatalf("definition selected %q; want %q: %#v", source[a:b], want, message)
+	}
+}
 func TestPublicTypeDefinition(t *testing.T) {
 	c := testClient(t)
 	utilsSource := "package utils\npub type 工具 struct{ 名字 string }\npub func 新建工具({名字 string}) 工具 { return 工具{名字: 名字} }\n"
@@ -165,18 +188,18 @@ func TestNewEmptyGooDocument(t *testing.T) {
 	}
 }
 func TestGoKeywordCompletionsWhileTyping(t *testing.T) {
+	// .go documents are not served by this server (the extension routes
+	// them to the Go extension); only the .goo side is tested here.
 	c := testClient(t)
-	for _, ext := range []string{"goo", "go"} {
-		uri := c.open("editing."+ext, "pac")
-		for i, tc := range []struct{ source, want string }{
-			{"pac", "package"},
-			{"package main\nfu", "func"},
-			{"package main\nfunc value() str", "string"},
-			{"package main\nfunc value() string { ret", "return"},
-		} {
-			c.change(uri, tc.source, i+2)
-			requireLabel(t, c.complete(uri, tc.source), tc.want)
-		}
+	uri := c.open("editing.goo", "pac")
+	for i, tc := range []struct{ source, want string }{
+		{"pac", "package"},
+		{"package main\nfu", "func"},
+		{"package main\nfunc value() str", "string"},
+		{"package main\nfunc value() string { ret", "return"},
+	} {
+		c.change(uri, tc.source, i+2)
+		requireLabel(t, c.complete(uri, tc.source), tc.want)
 	}
 }
 
@@ -185,9 +208,9 @@ func TestLiveLocalPackageCompletions(t *testing.T) {
 	utils := c.open("utils/utils.goo", "")
 	c.change(utils, "package utils\npub func 获取数据() string {return \"ok\"}\nfunc 私有函数(){}\nfunc PublicGoName(){}\n", 2)
 	c.open("utils/helpers.go", "package utils\nfunc GoHelper(){}\n")
-	for _, ext := range []string{"goo", "go"} {
+	{
 		source := "package main\nimport \"example.com/live/utils\"\nfunc caller(){utils."
-		uri := c.open("caller."+ext, source)
+		uri := c.open("caller.goo", source)
 		items := c.complete(uri, source)
 		requireLabel(t, items, "获取数据")
 		requireLabel(t, items, "PublicGoName")
@@ -197,12 +220,8 @@ func TestLiveLocalPackageCompletions(t *testing.T) {
 				t.Fatal("private member exposed", item)
 			}
 			if text(obj(item)["label"]) == "获取数据" {
-				want := "获取数据"
-				if ext == "go" {
-					want = "Goo_获取数据"
-				}
-				if got := text(obj(obj(item)["textEdit"])["newText"]); got != want {
-					t.Fatalf("%s member insertion: %q; want %q", ext, got, want)
+				if got := text(obj(obj(item)["textEdit"])["newText"]); got != "获取数据" {
+					t.Fatalf("member insertion: %q; want %q", got, "获取数据")
 				}
 			}
 		}
@@ -238,9 +257,9 @@ func TestEmptyDocumentRecoversAndRemainsNavigable(t *testing.T) {
 func TestUnimportedLocalPackageCompletion(t *testing.T) {
 	c := testClient(t)
 	c.open("utils/utils.goo", "package utils\npub func 获取数据() string{return \"ok\"}\n")
-	for _, ext := range []string{"goo", "go"} {
+	{
 		source := "package main\nfunc caller(){uti"
-		uri := c.open("unimported."+ext, source)
+		uri := c.open("unimported.goo", source)
 		items := c.complete(uri, source)
 		requireLabel(t, items, "utils")
 		source = "package main\nfunc caller(){utils."
@@ -313,4 +332,34 @@ func TestQueuedRequestDoesNotUseNewerDocumentCoordinates(t *testing.T) {
 		t.Fatalf("stale request: %#v", m)
 	}
 	requireLabel(t, c.complete(uri, source), "return")
+}
+
+func assertDocumentSymbols(t *testing.T, value any, source string) {
+	t.Helper()
+	list, ok := value.([]any)
+	if !ok || len(list) == 0 {
+		t.Fatalf("missing symbols: %#v", value)
+	}
+	var visit func([]any)
+	visit = func(list []any) {
+		for _, v := range list {
+			symbol := obj(v)
+			full := decodeRange(symbol["range"])
+			selection := decodeRange(symbol["selectionRange"])
+			if positionBefore(full.End, full.Start) || positionBefore(selection.End, selection.Start) || positionBefore(selection.Start, full.Start) || positionBefore(full.End, selection.End) {
+				t.Fatalf("symbol %s: selectionRange %#v outside range %#v", text(symbol["name"]), selection, full)
+			}
+			a, b := sourcemap.Offset(source, selection.Start), sourcemap.Offset(source, selection.End)
+			if source[a:b] != text(symbol["name"]) {
+				t.Fatalf("symbol %s selects %q at %#v", text(symbol["name"]), source[a:b], selection)
+			}
+			if children, ok := symbol["children"].([]any); ok {
+				visit(children)
+			}
+		}
+	}
+	visit(list)
+}
+func positionBefore(a, b sourcemap.Position) bool {
+	return a.Line < b.Line || a.Line == b.Line && a.Character < b.Character
 }

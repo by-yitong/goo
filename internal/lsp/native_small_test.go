@@ -43,9 +43,9 @@ func writeSmallFixture(t *testing.T) (dir, main string) {
 	return dir, main
 }
 
-func openSmall(t *testing.T, d *dual, main string) {
+func openSmall(t *testing.T, c *nativeTestClient, main string) {
 	t.Helper()
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": smallSrc}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": smallSrc}})
 }
 
 func posAt(src, needle string, extra int) sourcemap.Position {
@@ -64,11 +64,12 @@ func resultList(m Message) []any {
 
 func TestNativeSmallFoldingRange(t *testing.T) {
 	dir, main := writeSmallFixture(t)
-	d := startDual(t, dir)
-	openSmall(t, d, main)
-	g, n := d.request(t, 11, "textDocument/foldingRange", map[string]any{"textDocument": map[string]any{"uri": URI(main)}})
-	if g["error"] != nil || n["error"] != nil {
-		t.Fatalf("gopls=%#v native=%#v", g, n)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	openSmall(t, c, main)
+	n := c.request(t, 11, "textDocument/foldingRange", map[string]any{"textDocument": map[string]any{"uri": URI(main)}})
+	if n["error"] != nil {
+		t.Fatalf("native=%#v", n)
 	}
 	folds := map[[2]int]string{}
 	for _, v := range resultList(n) {
@@ -91,21 +92,18 @@ func TestNativeSmallFoldingRange(t *testing.T) {
 			t.Errorf("fold %v kind = %q, want %q", k, got, kind)
 		}
 	}
-	// Dual sanity: gopls also folds something for the same document.
-	if len(resultList(g)) == 0 {
-		t.Errorf("gopls returned no folding ranges")
-	}
 }
 
 func TestNativeSmallDocumentHighlight(t *testing.T) {
 	dir, main := writeSmallFixture(t)
-	d := startDual(t, dir)
-	openSmall(t, d, main)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	openSmall(t, c, main)
 	pos := posAt(smallSrc, "结果, strings", 0)
 	params := map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": pos}
-	g, n := d.request(t, 12, "textDocument/documentHighlight", params)
-	if g["error"] != nil || n["error"] != nil {
-		t.Fatalf("gopls=%#v native=%#v", g, n)
+	n := c.request(t, 12, "textDocument/documentHighlight", params)
+	if n["error"] != nil {
+		t.Fatalf("native=%#v", n)
 	}
 	highlights := resultList(n)
 	if len(highlights) != 2 {
@@ -126,22 +124,19 @@ func TestNativeSmallDocumentHighlight(t *testing.T) {
 	if integer(use["kind"]) != 2 {
 		t.Errorf("use kind = %d, want 2 (Read)", integer(use["kind"]))
 	}
-	// Dual: gopls finds the same two occurrences.
-	if len(resultList(g)) != 2 {
-		t.Errorf("gopls highlight count = %d, want 2: %#v", len(resultList(g)), g["result"])
-	}
 }
 
 func TestNativeSmallSelectionRange(t *testing.T) {
 	dir, main := writeSmallFixture(t)
-	d := startDual(t, dir)
-	openSmall(t, d, main)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	openSmall(t, c, main)
 	// Cursor on the literal 1 in 加法(1, 2).
 	off := strings.Index(smallSrc, "加法(1, 2)") + len("加法(1, ")
 	params := map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "positions": []any{sourcemap.At(smallSrc, off)}}
-	g, n := d.request(t, 13, "textDocument/selectionRange", params)
-	if g["error"] != nil || n["error"] != nil {
-		t.Fatalf("gopls=%#v native=%#v", g, n)
+	n := c.request(t, 13, "textDocument/selectionRange", params)
+	if n["error"] != nil {
+		t.Fatalf("native=%#v", n)
 	}
 	chain := resultList(n)
 	if len(chain) != 1 {
@@ -187,11 +182,6 @@ func TestNativeSmallSelectionRange(t *testing.T) {
 	lastLine := len(strings.Split(strings.TrimRight(smallSrc, "\n"), "\n")) - 1
 	if last.Start.Line != 0 || last.End.Line != lastLine {
 		t.Errorf("outermost range = %v, want the whole file (ends line %d)", last, lastLine)
-	}
-	// Dual sanity: gopls also returns a chain containing the cursor.
-	gchain := resultList(g)
-	if len(gchain) == 0 {
-		t.Errorf("gopls returned no selection ranges")
 	}
 }
 
@@ -292,24 +282,25 @@ func writeRound2Fixture(t *testing.T) (dir, main string) {
 	return dir, main
 }
 
-func openRound2(t *testing.T, d *dual, dir, main string) {
+func openRound2(t *testing.T, c *nativeTestClient, dir, main string) {
 	t.Helper()
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(filepath.Join(dir, "lib", "lib.goo")), "languageId": "goo", "version": 1, "text": smallRound2LibSrc}})
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": smallRound2Src}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(filepath.Join(dir, "lib", "lib.goo")), "languageId": "goo", "version": 1, "text": smallRound2LibSrc}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": smallRound2Src}})
 }
 
 // TestNativeSmallSignatureHelpGenerics covers explicit generic
 // instantiation: F[T](...), F[A, B](...) and pkg.F[T](...). Before the
 // round-2 fix the native handler declined these (callSource only
-// understood a bare Ident/SelectorExpr) and fell back to gopls.
+// understood a bare Ident/SelectorExpr) and declined.
 func TestNativeSmallSignatureHelpGenerics(t *testing.T) {
 	dir, main := writeRound2Fixture(t)
-	d := startDual(t, dir)
-	openRound2(t, d, dir, main)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	openRound2(t, c, dir, main)
 
 	sig := func(t *testing.T, id int, needle string, extra int) Message {
 		t.Helper()
-		_, n := d.request(t, id, "textDocument/signatureHelp", map[string]any{
+		n := c.request(t, id, "textDocument/signatureHelp", map[string]any{
 			"textDocument": map[string]any{"uri": URI(main)},
 			"position":     posAt(smallRound2Src, needle, extra),
 		})
@@ -329,9 +320,7 @@ func TestNativeSmallSignatureHelpGenerics(t *testing.T) {
 	active := func(n Message) int { return integer(obj(n["result"])["activeParameter"]) }
 
 	// Explicit instantiation, local generic func: the instantiated
-	// parameter type replaces T. gopls reports the same call as
-	// func(xs []int) int (no name); the native label keeps the name,
-	// which is also what proves the native handler answered.
+	// parameter type replaces T, and the native label keeps the name.
 	n := sig(t, 21, "取首[int](列表)", len("取首[int]("))
 	if got := label(n); got != "func 取首(xs []int) int" {
 		t.Errorf("取首[int] label = %q, want %q", got, "func 取首(xs []int) int")
@@ -339,20 +328,8 @@ func TestNativeSmallSignatureHelpGenerics(t *testing.T) {
 	if active(n) != 0 {
 		t.Errorf("取首[int] activeParameter = %d, want 0", active(n))
 	}
-	g, _ := d.request(t, 22, "textDocument/signatureHelp", map[string]any{
-		"textDocument": map[string]any{"uri": URI(main)},
-		"position":     posAt(smallRound2Src, "取首[int](列表)", len("取首[int](")),
-	})
-	if g["error"] != nil {
-		t.Fatalf("gopls signatureHelp 取首[int]: %#v", g)
-	}
-	if integer(obj(g["result"])["activeParameter"]) != 0 {
-		t.Errorf("gopls 取首[int] activeParameter = %d, want 0", integer(obj(g["result"])["activeParameter"]))
-	}
 
-	// Bare type parameter with a string-literal argument: gopls returns
-	// nil here (verified by probing), so a non-nil native answer proves
-	// the native handler answered instead of falling back.
+	// Bare type parameter with a string-literal argument.
 	n = sig(t, 23, "identity[string](\"x\")", len("identity[string]("))
 	if got := label(n); got != "func identity(v string) string" {
 		t.Errorf("identity[string] label = %q, want %q", got, "func identity(v string) string")
@@ -388,13 +365,14 @@ func TestNativeSmallSignatureHelpGenerics(t *testing.T) {
 // the enclosing function body.
 func TestNativeSmallSelectionRangeCatch(t *testing.T) {
 	dir, main := writeRound2Fixture(t)
-	d := startDual(t, dir)
-	openRound2(t, d, dir, main)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	openRound2(t, c, dir, main)
 	off := strings.Index(smallRound2Src, `"备用"`)
 	params := map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "positions": []any{sourcemap.At(smallRound2Src, off)}}
-	g, n := d.request(t, 26, "textDocument/selectionRange", params)
-	if g["error"] != nil || n["error"] != nil {
-		t.Fatalf("gopls=%#v native=%#v", g, n)
+	n := c.request(t, 26, "textDocument/selectionRange", params)
+	if n["error"] != nil {
+		t.Fatalf("native=%#v", n)
 	}
 	chain := resultList(n)
 	if len(chain) != 1 {
@@ -456,16 +434,11 @@ func TestNativeSmallSelectionRangeCatch(t *testing.T) {
 	if last.Start.Line != 0 || last.End.Line != lastLine {
 		t.Errorf("outermost range = %v, want the whole file (ends line %d)", last, lastLine)
 	}
-	// Dual sanity: gopls answers (its own catch chain is degraded, so
-	// only check it returns something).
-	if len(resultList(g)) == 0 {
-		t.Errorf("gopls returned no selection ranges")
-	}
 
 	// Cursor on the catch variable itself: innermost is the err ident.
 	off = strings.Index(smallRound2Src, "catch(err)") + len("catch(")
 	params = map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "positions": []any{sourcemap.At(smallRound2Src, off)}}
-	_, n = d.request(t, 27, "textDocument/selectionRange", params)
+	n = c.request(t, 27, "textDocument/selectionRange", params)
 	if n["error"] != nil {
 		t.Fatalf("native selectionRange catch(err): %#v", n)
 	}
@@ -486,12 +459,13 @@ func TestNativeSmallSelectionRangeCatch(t *testing.T) {
 // an index base and a selector base.
 func TestNativeSmallDocumentHighlightWrites(t *testing.T) {
 	dir, main := writeRound2Fixture(t)
-	d := startDual(t, dir)
-	openRound2(t, d, dir, main)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	openRound2(t, c, dir, main)
 
 	highlights := func(t *testing.T, id int, needle string, extra int) []any {
 		t.Helper()
-		_, n := d.request(t, id, "textDocument/documentHighlight", map[string]any{
+		n := c.request(t, id, "textDocument/documentHighlight", map[string]any{
 			"textDocument": map[string]any{"uri": URI(main)},
 			"position":     posAt(smallRound2Src, needle, extra),
 		})
@@ -529,7 +503,7 @@ func TestNativeSmallDocumentHighlightWrites(t *testing.T) {
 		}
 	}
 
-	// *指针 += 4 and *指针++ write through the pointer (gopls agrees).
+	// *指针 += 4 and *指针++ write through the pointer.
 	list := highlights(t, 31, "*指针 += 4", len("*"))
 	kinds := kindsByLine(list)
 	wantKind(t, kinds, "指针 := &计数", 3)
@@ -546,10 +520,9 @@ func TestNativeSmallDocumentHighlightWrites(t *testing.T) {
 
 	// Struct field 值: selector assignment, compound assignment,
 	// ++, and the composite-literal key are all writes; a plain use
-	// is a read. (gopls agrees on those lines; it reports the field
-	// declaration itself as Text(1) while native reports Write(3),
-	// the native declaration convention, so the decl line is not
-	// kind-checked here.)
+	// is a read. (The field declaration itself is reported as
+	// Write(3), the native declaration convention, so the decl line is
+	// not kind-checked here.)
 	list = highlights(t, 33, "值 += 2", 0)
 	kinds = kindsByLine(list)
 	if len(list) != 6 {
@@ -585,12 +558,13 @@ func TestNativeSmallDocumentHighlightWrites(t *testing.T) {
 
 func TestNativeSmallSignatureHelp(t *testing.T) {
 	dir, main := writeSmallFixture(t)
-	d := startDual(t, dir)
-	openSmall(t, d, main)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	openSmall(t, c, main)
 
 	sig := func(t *testing.T, id int, needle string, extra int) Message {
 		t.Helper()
-		_, n := d.request(t, id, "textDocument/signatureHelp", map[string]any{
+		n := c.request(t, id, "textDocument/signatureHelp", map[string]any{
 			"textDocument": map[string]any{"uri": URI(main)},
 			"position":     posAt(smallSrc, needle, extra),
 		})
@@ -638,15 +612,4 @@ func TestNativeSmallSignatureHelp(t *testing.T) {
 		t.Errorf("加法 signature = %#v", res["signatures"])
 	}
 
-	// Dual: gopls agrees on the plain-function case.
-	g, _ := d.request(t, 17, "textDocument/signatureHelp", map[string]any{
-		"textDocument": map[string]any{"uri": URI(main)},
-		"position":     posAt(smallSrc, "加法(1, ", len("加法(1, ")),
-	})
-	if g["error"] != nil {
-		t.Fatalf("gopls signatureHelp: %#v", g)
-	}
-	if integer(obj(g["result"])["activeParameter"]) != 1 {
-		t.Errorf("gopls 加法 activeParameter = %d, want 1", integer(obj(g["result"])["activeParameter"]))
-	}
 }

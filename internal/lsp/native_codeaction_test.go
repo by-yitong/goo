@@ -56,8 +56,7 @@ func applyTextEdits(t *testing.T, source string, edits []any) string {
 }
 
 // actionEdits returns the edits of a code action for the given document.
-// gopls answers with documentChanges while the native handler answers
-// with changes; both shapes are accepted.
+// Both the changes and documentChanges shapes are accepted.
 func actionEdits(t *testing.T, action map[string]any, uri string) []any {
 	t.Helper()
 	ed := obj(action["edit"])
@@ -139,7 +138,7 @@ func undefinedDiag(source, name string) map[string]any {
 	return map[string]any{
 		"range":    sourcemap.Range{Start: sourcemap.At(source, at), End: sourcemap.At(source, at+len(name))},
 		"severity": 1,
-		"source":   "gopls",
+		"source":   "goo",
 		"message":  "undefined: " + name,
 	}
 }
@@ -167,10 +166,11 @@ func TestNativeCodeActionOrganizeImports(t *testing.T) {
 	if errs := compileErrors(t, dir); !hasErrorContaining(errs, "imported and not used") {
 		t.Fatalf("fixture should start with an unused-import error, got: %v", errs)
 	}
-	d := startDual(t, dir)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
 	uri := URI(main)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "goo", "version": 1, "text": source}})
-	_, n := d.request(t, 7, "textDocument/codeAction", codeActionParams(uri, source, []string{"source.organizeImports"}, nil))
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "goo", "version": 1, "text": source}})
+	n := c.request(t, 7, "textDocument/codeAction", codeActionParams(uri, source, []string{"source.organizeImports"}, nil))
 	action := findCodeAction(t, codeActionList(t, n), "source.organizeImports")
 	fixed := applyTextEdits(t, source, actionEdits(t, action, uri))
 	want := "package main\n\nimport (\n\t\"fmt\"\n\t\"strings\"\n)\n\nfunc main() {\n\tfmt.Println(\"ok\")\n\t_ = strings.TrimSpace(\" x \")\n}\n"
@@ -183,27 +183,6 @@ func TestNativeCodeActionOrganizeImports(t *testing.T) {
 	}
 	if errs := compileErrors(t, dir); len(errs) != 0 {
 		t.Fatalf("organized source has errors: %v", errs)
-	}
-}
-
-func TestNativeCodeActionOrganizeImportsMatchesGopls(t *testing.T) {
-	// Dual comparison: gopls must offer the same kind of action for the
-	// same fixture, and applying its edits must give the same result.
-	dir := t.TempDir()
-	writeGoMod(t, dir, "example.com/ca")
-	source := "package main\n\nimport (\n\t\"os\"\n\t\"fmt\"\n\t\"strings\"\n)\n\nfunc main() {\n\tfmt.Println(\"ok\")\n\t_ = strings.TrimSpace(\" x \")\n}\n"
-	main := filepath.Join(dir, "main.goo")
-	if err := os.WriteFile(main, []byte(source), 0644); err != nil {
-		t.Fatal(err)
-	}
-	d := startDual(t, dir)
-	uri := URI(main)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "goo", "version": 1, "text": source}})
-	g, n := d.request(t, 7, "textDocument/codeAction", codeActionParams(uri, source, []string{"source.organizeImports"}, nil))
-	nativeFixed := applyTextEdits(t, source, actionEdits(t, findCodeAction(t, codeActionList(t, n), "source.organizeImports"), uri))
-	goplsFixed := applyTextEdits(t, source, actionEdits(t, findCodeAction(t, codeActionList(t, g), "source.organizeImports"), uri))
-	if goplsFixed != nativeFixed {
-		t.Fatalf("gopls organize imports differs:\n%s\nnative:\n%s", goplsFixed, nativeFixed)
 	}
 }
 
@@ -225,13 +204,14 @@ func TestNativeCodeActionMissingImportLocal(t *testing.T) {
 	if errs := compileErrors(t, dir); !hasErrorContaining(errs, "undefined: utils") {
 		t.Fatalf("fixture should start with undefined utils, got: %v", errs)
 	}
-	d := startDual(t, dir)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
 	utilsURI := URI(filepath.Join(utilsDir, "utils.goo"))
 	mainURI := URI(main)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": utilsURI, "languageId": "goo", "version": 1, "text": "package utils\n\npub func 问好() string { return \"hi\" }\n"}})
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": mainURI, "languageId": "goo", "version": 1, "text": source}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": utilsURI, "languageId": "goo", "version": 1, "text": "package utils\n\npub func 问好() string { return \"hi\" }\n"}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": mainURI, "languageId": "goo", "version": 1, "text": source}})
 	diags := []any{undefinedDiag(source, "utils")}
-	_, n := d.request(t, 7, "textDocument/codeAction", codeActionParams(mainURI, source, []string{"quickfix"}, diags))
+	n := c.request(t, 7, "textDocument/codeAction", codeActionParams(mainURI, source, []string{"quickfix"}, diags))
 	action := findCodeAction(t, codeActionList(t, n), "quickfix")
 	if got := text(action["title"]); !strings.Contains(got, "example.com/ca/utils") {
 		t.Fatalf("quickfix title %q should name the utils import", got)
@@ -261,11 +241,12 @@ func TestNativeCodeActionMissingImportStdlib(t *testing.T) {
 	if errs := compileErrors(t, dir); !hasErrorContaining(errs, "undefined: fmt") {
 		t.Fatalf("fixture should start with undefined fmt, got: %v", errs)
 	}
-	d := startDual(t, dir)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
 	uri := URI(main)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "goo", "version": 1, "text": source}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "goo", "version": 1, "text": source}})
 	diags := []any{undefinedDiag(source, "fmt")}
-	_, n := d.request(t, 7, "textDocument/codeAction", codeActionParams(uri, source, []string{"quickfix"}, diags))
+	n := c.request(t, 7, "textDocument/codeAction", codeActionParams(uri, source, []string{"quickfix"}, diags))
 	action := findCodeAction(t, codeActionList(t, n), "quickfix")
 	if got := text(action["title"]); !strings.Contains(got, "\"fmt\"") {
 		t.Fatalf("quickfix title %q should name the fmt import", got)
@@ -311,10 +292,11 @@ func TestNativeCodeActionOrganizeImportsKeepsComments(t *testing.T) {
 	if errs := compileErrors(t, dir); !hasErrorContaining(errs, "imported and not used") {
 		t.Fatalf("fixture should start with an unused-import error, got: %v", errs)
 	}
-	d := startDual(t, dir)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
 	uri := URI(main)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "goo", "version": 1, "text": source}})
-	_, n := d.request(t, 7, "textDocument/codeAction", codeActionParams(uri, source, []string{"source.organizeImports"}, nil))
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "goo", "version": 1, "text": source}})
+	n := c.request(t, 7, "textDocument/codeAction", codeActionParams(uri, source, []string{"source.organizeImports"}, nil))
 	action := findCodeAction(t, codeActionList(t, n), "source.organizeImports")
 	fixed := applyTextEdits(t, source, actionEdits(t, action, uri))
 	// The comments on the kept imports survive (doc above, trailing on
@@ -353,9 +335,10 @@ func TestNativeCodeActionMissingImportThirdParty(t *testing.T) {
 	if errs := compileErrors(t, dir); !hasErrorContaining(errs, "undefined: pinyin") {
 		t.Fatalf("fixture should start with undefined pinyin, got: %v", errs)
 	}
-	d := startDual(t, dir)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
 	uri := URI(main)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "goo", "version": 1, "text": source}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "goo", "version": 1, "text": source}})
 	// The third-party index loads in the background (warmed at server
 	// start); wait for it before asking, or the first request races it.
 	deadline := time.Now().Add(60 * time.Second)
@@ -366,7 +349,7 @@ func TestNativeCodeActionMissingImportThirdParty(t *testing.T) {
 		t.Fatal("third-party index did not load")
 	}
 	diags := []any{undefinedDiag(source, "pinyin")}
-	_, n := d.request(t, 7, "textDocument/codeAction", codeActionParams(uri, source, []string{"quickfix"}, diags))
+	n := c.request(t, 7, "textDocument/codeAction", codeActionParams(uri, source, []string{"quickfix"}, diags))
 	action := findCodeAction(t, codeActionList(t, n), "quickfix")
 	if got := text(action["title"]); !strings.Contains(got, "github.com/mozillazg/go-pinyin") {
 		t.Fatalf("quickfix title %q should name the go-pinyin import", got)
@@ -405,7 +388,7 @@ func TestNativeCodeActionStdlibIndexWarmedUp(t *testing.T) {
 	if err := os.WriteFile(main, []byte(source), 0644); err != nil {
 		t.Fatal(err)
 	}
-	c := startNativeTestServer(t, dir, true)
+	c := startNativeTestServer(t, dir)
 	defer c.close()
 	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": source}})
 	deadline := time.Now().Add(60 * time.Second)
@@ -417,9 +400,9 @@ func TestNativeCodeActionStdlibIndexWarmedUp(t *testing.T) {
 	}
 }
 
-func TestNativeCodeActionNoActionsFallsBack(t *testing.T) {
+func TestNativeCodeActionNoActions(t *testing.T) {
 	// With no organize work to do and no usable diagnostic, the native
-	// handler declines and the request is answered by gopls instead.
+	// handler declines and the request is answered with an empty list.
 	dir := t.TempDir()
 	writeGoMod(t, dir, "example.com/ca")
 	source := "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"ok\") }\n"
@@ -427,17 +410,15 @@ func TestNativeCodeActionNoActionsFallsBack(t *testing.T) {
 	if err := os.WriteFile(main, []byte(source), 0644); err != nil {
 		t.Fatal(err)
 	}
-	d := startDual(t, dir)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
 	uri := URI(main)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "goo", "version": 1, "text": source}})
-	g, n := d.request(t, 7, "textDocument/codeAction", codeActionParams(uri, source, []string{"source.organizeImports"}, nil))
-	// Both sides agree there is nothing to organize (gopls returns no
-	// organize-imports action for an already tidy file).
-	for _, m := range []Message{g, n} {
-		for _, v := range codeActionList(t, m) {
-			if text(obj(v)["kind"]) == "source.organizeImports" {
-				t.Fatalf("unexpected organize-imports action: %#v", m["result"])
-			}
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "goo", "version": 1, "text": source}})
+	n := c.request(t, 7, "textDocument/codeAction", codeActionParams(uri, source, []string{"source.organizeImports"}, nil))
+	// Nothing to organize for an already tidy file.
+	for _, v := range codeActionList(t, n) {
+		if text(obj(v)["kind"]) == "source.organizeImports" {
+			t.Fatalf("unexpected organize-imports action: %#v", n["result"])
 		}
 	}
 }

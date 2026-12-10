@@ -3,7 +3,6 @@ package lsp
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -64,12 +63,13 @@ func TestNativeDocumentSymbolMethodBeforeType(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/native-sym-first\n\ngo 1.27\n"), 0644)
 	main := filepath.Join(dir, "main.goo")
 	os.WriteFile(main, []byte(nativeSymbolMethodFirst), 0644)
-	d := startDual(t, dir)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": nativeSymbolMethodFirst}})
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": nativeSymbolMethodFirst}})
 
 	// The method is declared before its receiver type: it must still
 	// nest under the type instead of falling back to the top level.
-	g, n := d.request(t, 10, "textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": URI(main)}})
+	n := c.request(t, 10, "textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": URI(main)}})
 	if n["error"] != nil {
 		t.Fatalf("native documentSymbol (method first): %#v", n)
 	}
@@ -87,26 +87,6 @@ func TestNativeDocumentSymbolMethodBeforeType(t *testing.T) {
 	if !children["横"] || !children["纵"] || !children["移动"] {
 		t.Fatalf("点 children: %#v", point["children"])
 	}
-	// gopls itself leaves the method at the top level when it is
-	// declared before its receiver type, and names it "(点).移动",
-	// so only require the name sets to agree, as in
-	// TestNativeDocumentSymbol: every native top-level name must
-	// appear somewhere in the gopls symbols.
-	goplsNames := symbolNames(g["result"])
-	for _, name := range topLevelNames(n["result"]) {
-		if !goplsNames[name] {
-			t.Fatalf("native top-level symbol %q missing from gopls symbols: %#v", name, g["result"])
-		}
-	}
-	found := false
-	for name := range goplsNames {
-		if strings.Contains(name, "移动") {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("gopls symbols lost 移动: %#v", g["result"])
-	}
 }
 
 func TestNativeDocumentSymbol(t *testing.T) {
@@ -121,14 +101,14 @@ func TestNativeDocumentSymbol(t *testing.T) {
 	basic := filepath.Join(dir, "basic", "main.goo")
 	os.MkdirAll(filepath.Dir(basic), 0755)
 	os.WriteFile(basic, fixture, 0644)
-	d := startDual(t, dir)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": nativeSymbolMain}})
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(basic), "languageId": "goo", "version": 1, "text": string(fixture)}})
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": nativeSymbolMain}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(basic), "languageId": "goo", "version": 1, "text": string(fixture)}})
 
 	// main.goo: same invariants as assertDocumentSymbols, plus the
-	// structure (struct fields and the method nested under the type)
-	// and a name-by-name comparison against the gopls backend.
-	g, n := d.request(t, 10, "textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": URI(main)}})
+	// structure (struct fields and the method nested under the type).
+	n := c.request(t, 10, "textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": URI(main)}})
 	if n["error"] != nil {
 		t.Fatalf("native documentSymbol: %#v", n)
 	}
@@ -138,12 +118,6 @@ func TestNativeDocumentSymbol(t *testing.T) {
 	for _, name := range want {
 		if !nativeNames[name] {
 			t.Fatalf("native symbols lost %q: %#v", name, n["result"])
-		}
-	}
-	goplsNames := symbolNames(g["result"])
-	for _, name := range topLevelNames(n["result"]) {
-		if !goplsNames[name] {
-			t.Fatalf("native top-level symbol %q missing from gopls symbols: %#v", name, g["result"])
 		}
 	}
 	point := findSymbol(n["result"], "点")
@@ -162,9 +136,8 @@ func TestNativeDocumentSymbol(t *testing.T) {
 		t.Fatalf("问好 range starts at %#v, want line 11 col 0", r.Start)
 	}
 
-	// examples/basic/main.goo: same invariants, same top-level names
-	// as gopls.
-	g, n = d.request(t, 11, "textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": URI(basic)}})
+	// examples/basic/main.goo: same invariants, same top-level names.
+	n = c.request(t, 11, "textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": URI(basic)}})
 	if n["error"] != nil {
 		t.Fatalf("native documentSymbol (basic): %#v", n)
 	}
@@ -174,12 +147,6 @@ func TestNativeDocumentSymbol(t *testing.T) {
 	for _, name := range basicWant {
 		if !nativeNames[name] {
 			t.Fatalf("native basic symbols lost %q: %#v", name, n["result"])
-		}
-	}
-	goplsNames = symbolNames(g["result"])
-	for _, name := range topLevelNames(n["result"]) {
-		if !goplsNames[name] {
-			t.Fatalf("native basic top-level symbol %q missing from gopls symbols: %#v", name, g["result"])
 		}
 	}
 }

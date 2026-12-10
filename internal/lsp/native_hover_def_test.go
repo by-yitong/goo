@@ -11,10 +11,9 @@ import (
 	"unicode/utf8"
 )
 
-// Dual-path tests for the native hover/definition/typeDefinition/
-// implementation handlers: the same request goes to the gopls backend and
-// the native backend, and both must land on the same .goo source (never a
-// *_goo_gen.go file, never a Goo_ generated name in hover text).
+// Tests for the native hover/definition/typeDefinition/
+// implementation handlers: results must land on the same .goo source
+// (never a *_goo_gen.go file, never a Goo_ generated name in hover text).
 //
 // Re-registering the handlers here keeps the tests independent of other
 // tests that temporarily replace or delete a handler.
@@ -149,29 +148,28 @@ func TestNativeHover(t *testing.T) {
 	ensureNativeHoverDef()
 	dir, main, _, goName, src, _, goSrc := writeHoverDefFixture(t)
 	_ = dir
-	d := startDual(t, dir)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSrc}})
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSrc}})
 
 	// Hover on the 问好 call: signature in source names, no Goo_ anywhere.
-	g, n := d.request(t, 6, "textDocument/hover", defParams(URI(main), linePos(src, 16, "问好")))
-	for _, m := range []Message{g, n} {
-		v := hoverValue(t, m)
-		if !strings.Contains(v, "问好") || !strings.Contains(v, "string") {
-			t.Fatalf("hover lost the signature: %#v", m)
-		}
-		if strings.Contains(v, "Goo_") {
-			t.Fatalf("hover exposed a generated name: %#v", m)
-		}
+	n := c.request(t, 6, "textDocument/hover", defParams(URI(main), linePos(src, 16, "问好")))
+	v := hoverValue(t, n)
+	if !strings.Contains(v, "问好") || !strings.Contains(v, "string") {
+		t.Fatalf("hover lost the signature: %#v", n)
+	}
+	if strings.Contains(v, "Goo_") {
+		t.Fatalf("hover exposed a generated name: %#v", n)
 	}
 	// Hover on the cross-package call.
-	_, n = d.request(t, 7, "textDocument/hover", defParams(URI(main), linePos(src, 16, "公开函数")))
-	v := hoverValue(t, n)
+	n = c.request(t, 7, "textDocument/hover", defParams(URI(main), linePos(src, 16, "公开函数")))
+	v = hoverValue(t, n)
 	if !strings.Contains(v, "公开函数") || strings.Contains(v, "Goo_") {
 		t.Fatalf("cross-package hover: %#v", n)
 	}
 	// Hover on a named-argument label shows the parameter and its default.
-	_, n = d.request(t, 8, "textDocument/hover", defParams(URI(main), linePos(src, 16, "称呼")))
+	n = c.request(t, 8, "textDocument/hover", defParams(URI(main), linePos(src, 16, "称呼")))
 	v = hoverValue(t, n)
 	if !strings.Contains(v, "称呼") || !strings.Contains(v, "你好") {
 		t.Fatalf("named-argument hover: %#v", n)
@@ -182,43 +180,40 @@ func TestNativeDefinition(t *testing.T) {
 	ensureNativeHoverDef()
 	dir, main, lib, goName, src, libSrc, goSrc := writeHoverDefFixture(t)
 	_ = dir
-	d := startDual(t, dir)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSrc}})
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSrc}})
 
-	// Same-file definition, exact row/column (mirrors
-	// TestGoplsDefinitionAndRename): 问好 is declared at line 4, char 9.
-	g, n := d.request(t, 2, "textDocument/definition", defParams(URI(main), linePos(src, 16, "问好")))
-	assertDefinitionSource(t, g, URI(main), "问好", src)
+	// Same-file definition, exact row/column: 问好 is declared at
+	// line 4, char 9.
+	n := c.request(t, 2, "textDocument/definition", defParams(URI(main), linePos(src, 16, "问好")))
 	assertDefinitionSource(t, n, URI(main), "问好", src)
 	if _, start := defTarget(t, n); start.Line != 4 || start.Character != 9 {
 		t.Fatalf("same-file definition range: %#v", n)
 	}
 	// Cross-package definition: lib.公开函数.
-	g, n = d.request(t, 3, "textDocument/definition", defParams(URI(main), linePos(src, 16, "公开函数")))
-	assertDefinitionSource(t, g, URI(lib), "公开函数", libSrc)
+	n = c.request(t, 3, "textDocument/definition", defParams(URI(main), linePos(src, 16, "公开函数")))
 	assertDefinitionSource(t, n, URI(lib), "公开函数", libSrc)
-	// A symbol in a .go file jumping back into .goo (answered by the gopls
-	// fallback on the native server, since .go files stay on gopls).
-	g, n = d.request(t, 4, "textDocument/definition", defParams(URI(goName), linePos(goSrc, 1, "问好")))
-	assertDefinitionSource(t, g, URI(main), "问好", src)
-	assertDefinitionSource(t, n, URI(main), "问好", src)
+	// A definition request for a .go document is not handled: .go files
+	// are routed to the Go extension, so the reply is a null result.
+	n = c.request(t, 4, "textDocument/definition", defParams(URI(goName), linePos(goSrc, 1, "问好")))
+	if n["error"] != nil || n["result"] != nil {
+		t.Fatalf(".go definition reply: %#v", n)
+	}
 	// A .goo use of a .go symbol: GoHelper lives in helper.go.
-	g, n = d.request(t, 5, "textDocument/definition", defParams(URI(main), linePos(src, 16, "GoHelper")))
-	assertDefinitionSource(t, g, URI(goName), "GoHelper", goSrc)
+	n = c.request(t, 5, "textDocument/definition", defParams(URI(main), linePos(src, 16, "GoHelper")))
 	assertDefinitionSource(t, n, URI(goName), "GoHelper", goSrc)
 	// Struct field: c.半径 jumps to the field declaration.
-	g, n = d.request(t, 6, "textDocument/definition", defParams(URI(main), linePos(src, 10, "半径")))
-	assertDefinitionSource(t, g, URI(main), "半径", src)
+	n = c.request(t, 6, "textDocument/definition", defParams(URI(main), linePos(src, 10, "半径")))
 	assertDefinitionSource(t, n, URI(main), "半径", src)
 	// Method: s.面积() jumps to the method declaration.
-	g, n = d.request(t, 7, "textDocument/definition", defParams(URI(main), linePos(src, 12, "面积")))
-	assertDefinitionSource(t, g, URI(main), "面积", src)
+	n = c.request(t, 7, "textDocument/definition", defParams(URI(main), linePos(src, 12, "面积")))
 	assertDefinitionSource(t, n, URI(main), "面积", src)
-	// Named-argument label: 称呼 jumps to its parameter. gopls has no
-	// answer for a label (it is not an identifier in the generated code),
-	// so only the native side is asserted here.
-	_, n = d.request(t, 8, "textDocument/definition", defParams(URI(main), linePos(src, 16, "称呼")))
+	// Named-argument label: 称呼 jumps to its parameter (it is not an
+	// identifier in the generated code, so only the native side can
+	// answer it).
+	n = c.request(t, 8, "textDocument/definition", defParams(URI(main), linePos(src, 16, "称呼")))
 	assertDefinitionSource(t, n, URI(main), "称呼", src)
 }
 
@@ -226,17 +221,16 @@ func TestNativeTypeDefinition(t *testing.T) {
 	ensureNativeHoverDef()
 	dir, main, _, goName, src, _, goSrc := writeHoverDefFixture(t)
 	_ = dir
-	d := startDual(t, dir)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSrc}})
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSrc}})
 
 	// A variable's type: s in s.面积() has type 形状 (line 6, char 5).
-	g, n := d.request(t, 2, "textDocument/typeDefinition", defParams(URI(main), linePos(src, 12, "s.面积")))
-	assertDefinitionSource(t, g, URI(main), "形状", src)
+	n := c.request(t, 2, "textDocument/typeDefinition", defParams(URI(main), linePos(src, 12, "s.面积")))
 	assertDefinitionSource(t, n, URI(main), "形状", src)
 	// A composite literal's type: 圆形{...} jumps to the struct.
-	g, n = d.request(t, 3, "textDocument/typeDefinition", defParams(URI(main), linePos(src, 16, "圆形{")))
-	assertDefinitionSource(t, g, URI(main), "圆形", src)
+	n = c.request(t, 3, "textDocument/typeDefinition", defParams(URI(main), linePos(src, 16, "圆形{")))
 	assertDefinitionSource(t, n, URI(main), "圆形", src)
 }
 
@@ -244,34 +238,26 @@ func TestNativeImplementation(t *testing.T) {
 	ensureNativeHoverDef()
 	dir, main, _, goName, src, _, goSrc := writeHoverDefFixture(t)
 	_ = dir
-	d := startDual(t, dir)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSrc}})
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSrc}})
 
 	// Interface type: 形状 is implemented by 圆形 (line 8, char 5).
 	wantType := URI(main) + " 8:5"
-	g, n := d.request(t, 2, "textDocument/implementation", defParams(URI(main), linePos(src, 6, "形状")))
-	if !locationTargets(t, g)[wantType] {
-		t.Fatalf("gopls implementation missed 圆形: %#v", g)
-	}
+	n := c.request(t, 2, "textDocument/implementation", defParams(URI(main), linePos(src, 6, "形状")))
 	if !locationTargets(t, n)[wantType] {
 		t.Fatalf("native implementation missed 圆形: %#v", n)
 	}
 	// Interface method: 面积 is implemented by 圆形.面积 (line 10, char 12).
 	wantMethod := URI(main) + " 10:12"
-	g, n = d.request(t, 3, "textDocument/implementation", defParams(URI(main), linePos(src, 6, "面积")))
-	if !locationTargets(t, g)[wantMethod] {
-		t.Fatalf("gopls implementation missed 圆形.面积: %#v", g)
-	}
+	n = c.request(t, 3, "textDocument/implementation", defParams(URI(main), linePos(src, 6, "面积")))
 	if !locationTargets(t, n)[wantMethod] {
 		t.Fatalf("native implementation missed 圆形.面积: %#v", n)
 	}
 	// Concrete type: 圆形 implements 形状 (line 6, char 5).
 	wantIface := URI(main) + " 6:5"
-	g, n = d.request(t, 4, "textDocument/implementation", defParams(URI(main), linePos(src, 8, "圆形")))
-	if !locationTargets(t, g)[wantIface] {
-		t.Fatalf("gopls implementation missed 形状: %#v", g)
-	}
+	n = c.request(t, 4, "textDocument/implementation", defParams(URI(main), linePos(src, 8, "圆形")))
 	if !locationTargets(t, n)[wantIface] {
 		t.Fatalf("native implementation missed 形状: %#v", n)
 	}
@@ -279,11 +265,9 @@ func TestNativeImplementation(t *testing.T) {
 
 // Round 2 fixtures and helpers.
 //
-// assertNativeLocationLink fails when the native handler declined and
-// gopls answered instead: a native definition is a single LocationLink
-// (targetUri), a gopls definition is a list of Locations (uri). The
-// dual-path helpers above normalise both shapes, so they cannot prove
-// the native backend answered; these round 2 tests must.
+// assertNativeLocationLink fails when the native handler declined:
+// a native definition is a single LocationLink (targetUri), while a
+// declined request comes back as a null result.
 func assertNativeLocationLink(t *testing.T, m Message) map[string]any {
 	t.Helper()
 	if m["error"] != nil {
@@ -291,13 +275,13 @@ func assertNativeLocationLink(t *testing.T, m Message) map[string]any {
 	}
 	loc := obj(m["result"])
 	if text(loc["targetUri"]) == "" {
-		t.Fatalf("native handler declined (gopls answered instead): %#v", m)
+		t.Fatalf("native handler declined: %#v", m)
 	}
 	return loc
 }
 
 // assertNativeHoverValue fails when the native hover declined: a native
-// hover has contents only, a gopls hover also carries a range.
+// hover has contents only (no range).
 func assertNativeHoverValue(t *testing.T, m Message) string {
 	t.Helper()
 	if m["result"] == nil {
@@ -305,7 +289,7 @@ func assertNativeHoverValue(t *testing.T, m Message) string {
 	}
 	res := obj(m["result"])
 	if res["range"] != nil {
-		t.Fatalf("native hover declined (gopls answered instead): %#v", m)
+		t.Fatalf("native hover declined: %#v", m)
 	}
 	return text(obj(res["contents"])["value"])
 }
@@ -323,7 +307,7 @@ func assertNativeImplementation(t *testing.T, m Message) map[string]bool {
 	}
 	for _, v := range list {
 		if text(obj(v)["targetUri"]) == "" {
-			t.Fatalf("native implementation declined (gopls answered instead): %#v", m)
+			t.Fatalf("native implementation declined: %#v", m)
 		}
 	}
 	return locationTargets(t, m)
@@ -426,26 +410,26 @@ func writeHoverDefRound2Fixture(t *testing.T) (dir, main, lib, goName string, sr
 	return dir, main, lib, goName, src, libSrc, goSrc
 }
 
-func startRound2Dual(t *testing.T) (*dual, string, string, string, string, string) {
+func startRound2(t *testing.T) (*nativeTestClient, string, string, string, string, string) {
 	t.Helper()
 	dir, main, lib, goName, src, libSrc, goSrc := writeHoverDefRound2Fixture(t)
-	d := startDual(t, dir)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(lib), "languageId": "goo", "version": 1, "text": libSrc}})
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSrc}})
-	return d, main, lib, src, libSrc, goSrc
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(lib), "languageId": "goo", "version": 1, "text": libSrc}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSrc}})
+	return c, main, lib, src, libSrc, goSrc
 }
 
 // TestNativeBuiltinHoverDefinition: builtins jump to builtin.go natively
-// (no gopls round trip) and hover shows the real signature and doc, not
-// "builtin len".
+// and hover shows the real signature and doc, not "builtin len".
 func TestNativeBuiltinHoverDefinition(t *testing.T) {
 	ensureNativeHoverDef()
-	d, main, _, src, _, _ := startRound2Dual(t)
+	c, main, _, src, _, _ := startRound2(t)
 	builtinURI, builtinSrc := builtinURIFor(t)
 
 	// println: declared at "func println(args ...Type)" in builtin.go.
-	_, n := d.request(t, 10, "textDocument/definition", defParams(URI(main), linePos(src, 36, "println")))
+	n := c.request(t, 10, "textDocument/definition", defParams(URI(main), linePos(src, 36, "println")))
 	loc := assertNativeLocationLink(t, n)
 	if text(loc["targetUri"]) != builtinURI {
 		t.Fatalf("println definition URI: %#v; want %s", n, builtinURI)
@@ -455,7 +439,7 @@ func TestNativeBuiltinHoverDefinition(t *testing.T) {
 		t.Fatalf("println definition selected %q: %#v", builtinSrc[a:b], n)
 	}
 	// len: "func len(v Type) int".
-	_, n = d.request(t, 11, "textDocument/definition", defParams(URI(main), linePos(src, 36, "len")))
+	n = c.request(t, 11, "textDocument/definition", defParams(URI(main), linePos(src, 36, "len")))
 	loc = assertNativeLocationLink(t, n)
 	if text(loc["targetUri"]) != builtinURI {
 		t.Fatalf("len definition URI: %#v; want %s", n, builtinURI)
@@ -465,7 +449,7 @@ func TestNativeBuiltinHoverDefinition(t *testing.T) {
 		t.Fatalf("len definition selected %q: %#v", builtinSrc[a:b], n)
 	}
 	// Hover on len: real signature, doc, and a builtin.go footer.
-	_, n = d.request(t, 12, "textDocument/hover", defParams(URI(main), linePos(src, 36, "len")))
+	n = c.request(t, 12, "textDocument/hover", defParams(URI(main), linePos(src, 36, "len")))
 	v := assertNativeHoverValue(t, n)
 	if !strings.Contains(v, "func len(v Type) int") || strings.Contains(v, "builtin len") {
 		t.Fatalf("len hover signature: %q", v)
@@ -474,13 +458,13 @@ func TestNativeBuiltinHoverDefinition(t *testing.T) {
 		t.Fatalf("len hover doc/footer: %q", v)
 	}
 	// Hover on println.
-	_, n = d.request(t, 13, "textDocument/hover", defParams(URI(main), linePos(src, 36, "println")))
+	n = c.request(t, 13, "textDocument/hover", defParams(URI(main), linePos(src, 36, "println")))
 	v = assertNativeHoverValue(t, n)
 	if !strings.Contains(v, "func println(args ...Type)") || !strings.Contains(v, "println built-in function") {
 		t.Fatalf("println hover: %q", v)
 	}
 	// The universe error type also lives in builtin.go.
-	_, n = d.request(t, 14, "textDocument/definition", defParams(URI(main), linePos(src, 52, "error")))
+	n = c.request(t, 14, "textDocument/definition", defParams(URI(main), linePos(src, 52, "error")))
 	loc = assertNativeLocationLink(t, n)
 	if text(loc["targetUri"]) != builtinURI {
 		t.Fatalf("error definition URI: %#v; want %s", n, builtinURI)
@@ -489,7 +473,7 @@ func TestNativeBuiltinHoverDefinition(t *testing.T) {
 	if a, b := sourcemap.Offset(builtinSrc, r.Start), sourcemap.Offset(builtinSrc, r.End); builtinSrc[a:b] != "error" {
 		t.Fatalf("error definition selected %q: %#v", builtinSrc[a:b], n)
 	}
-	_, n = d.request(t, 15, "textDocument/hover", defParams(URI(main), linePos(src, 52, "error")))
+	n = c.request(t, 15, "textDocument/hover", defParams(URI(main), linePos(src, 52, "error")))
 	v = assertNativeHoverValue(t, n)
 	if !strings.Contains(v, "error") || !strings.Contains(v, "Error() string") || !strings.Contains(v, "定义在 builtin.go") {
 		t.Fatalf("error hover: %q", v)
@@ -503,69 +487,69 @@ func TestNativeBuiltinHoverDefinition(t *testing.T) {
 // pointer literal.
 func TestNativeCompositeLiteralFieldTags(t *testing.T) {
 	ensureNativeHoverDef()
-	d, main, lib, src, libSrc, goSrc := startRound2Dual(t)
+	c, main, lib, src, libSrc, goSrc := startRound2(t)
 	cfgSrc := "package cfg\n\ntype Opts struct {\n\tName string\n\tSize int\n}\n"
 
 	// Same-package field: 圆形{半径: 1} (line 37) jumps to the field
 	// declaration (line 9 in main.goo).
-	_, n := d.request(t, 10, "textDocument/definition", defParams(URI(main), linePos(src, 37, "半径")))
+	n := c.request(t, 10, "textDocument/definition", defParams(URI(main), linePos(src, 37, "半径")))
 	assertNativeLocationLink(t, n)
 	assertDefinitionSource(t, n, URI(main), "半径", src)
-	_, n = d.request(t, 11, "textDocument/hover", defParams(URI(main), linePos(src, 37, "半径")))
+	n = c.request(t, 11, "textDocument/hover", defParams(URI(main), linePos(src, 37, "半径")))
 	if v := assertNativeHoverValue(t, n); !strings.Contains(v, "field 半径 float64") {
 		t.Fatalf("same-package literal field hover: %q", v)
 	}
 	// Dot-imported pub field: 点{横: 1} (line 38) jumps to lib.goo.
-	_, n = d.request(t, 12, "textDocument/definition", defParams(URI(main), linePos(src, 38, "横")))
+	n = c.request(t, 12, "textDocument/definition", defParams(URI(main), linePos(src, 38, "横")))
 	assertNativeLocationLink(t, n)
 	assertDefinitionSource(t, n, URI(lib), "横", libSrc)
 	// Qualified cross-package pub field: lib.点{横: 2} (line 39).
-	_, n = d.request(t, 13, "textDocument/definition", defParams(URI(main), linePos(src, 39, "横")))
+	n = c.request(t, 13, "textDocument/definition", defParams(URI(main), linePos(src, 39, "横")))
 	assertNativeLocationLink(t, n)
 	assertDefinitionSource(t, n, URI(lib), "横", libSrc)
 	// Generic instantiation: 栈[int]{元素: ...} (line 40).
-	_, n = d.request(t, 14, "textDocument/definition", defParams(URI(main), linePos(src, 40, "元素")))
+	n = c.request(t, 14, "textDocument/definition", defParams(URI(main), linePos(src, 40, "元素")))
 	assertNativeLocationLink(t, n)
 	assertDefinitionSource(t, n, URI(lib), "元素", libSrc)
-	_, n = d.request(t, 15, "textDocument/hover", defParams(URI(main), linePos(src, 40, "元素")))
+	n = c.request(t, 15, "textDocument/hover", defParams(URI(main), linePos(src, 40, "元素")))
 	if v := assertNativeHoverValue(t, n); !strings.Contains(v, "field 元素 []int") {
 		t.Fatalf("generic literal field hover: %q", v)
 	}
 	// Promoted embedded field: 外{X: 1} (line 41) jumps to 内.X in
 	// helper.go.
-	_, n = d.request(t, 16, "textDocument/definition", defParams(URI(main), linePos(src, 41, "X")))
+	n = c.request(t, 16, "textDocument/definition", defParams(URI(main), linePos(src, 41, "X")))
 	assertNativeLocationLink(t, n)
 	assertDefinitionSource(t, n, URI(filepath.Join(filepath.Dir(main), "helper.go")), "X", goSrc)
 	// Nested elided literal: []圆形{{半径: 2}, ...} (line 42).
-	_, n = d.request(t, 17, "textDocument/definition", defParams(URI(main), linePos(src, 42, "半径")))
+	n = c.request(t, 17, "textDocument/definition", defParams(URI(main), linePos(src, 42, "半径")))
 	assertNativeLocationLink(t, n)
 	assertDefinitionSource(t, n, URI(main), "半径", src)
 	// Pointer literal: &圆形{半径: 4} (line 43).
-	_, n = d.request(t, 18, "textDocument/definition", defParams(URI(main), linePos(src, 43, "半径")))
+	n = c.request(t, 18, "textDocument/definition", defParams(URI(main), linePos(src, 43, "半径")))
 	assertNativeLocationLink(t, n)
 	assertDefinitionSource(t, n, URI(main), "半径", src)
 	// Go same-directory struct: Config{Addr: ...} (line 53).
-	_, n = d.request(t, 19, "textDocument/definition", defParams(URI(main), linePos(src, 53, "Addr")))
+	n = c.request(t, 19, "textDocument/definition", defParams(URI(main), linePos(src, 53, "Addr")))
 	assertNativeLocationLink(t, n)
 	assertDefinitionSource(t, n, URI(filepath.Join(filepath.Dir(main), "helper.go")), "Addr", goSrc)
 	// Go subpackage struct: cfg.Opts{Name: ...} (line 54).
-	_, n = d.request(t, 20, "textDocument/definition", defParams(URI(main), linePos(src, 54, "Name")))
+	n = c.request(t, 20, "textDocument/definition", defParams(URI(main), linePos(src, 54, "Name")))
 	assertNativeLocationLink(t, n)
 	assertDefinitionSource(t, n, URI(filepath.Join(filepath.Dir(main), "cfg", "cfg.go")), "Name", cfgSrc)
 }
 
 // TestNativeJsonrtHoverDefinition: jsonrt symbols answer natively from
-// the embedded jsonrt source, at the goo-builtin:/json.go location gopls
-// maps the virtual generated file to — never the generated file itself.
+// the embedded jsonrt source, at the goo-builtin:/json.go location —
+// never the generated file itself.
 func TestNativeJsonrtHoverDefinition(t *testing.T) {
 	ensureNativeHoverDef()
-	d, main, _, src, _, _ := startRound2Dual(t)
+	c, main, _, src, _, _ := startRound2(t)
 
 	// The bare Json type: var declaration (line 45), parameter type
 	// (line 33) and element type (line 49) all jump to "type Json struct"
 	// in json.go.
 	for id, line := range map[int]int{10: 45, 11: 33, 12: 49} {
-		_, n := d.request(t, id, "textDocument/definition", defParams(URI(main), linePos(src, line, "Json")))
+		n := c.request(t, id, "textDocument/definition", defParams(URI(main), linePos(src, line, "Json")))
 		loc := assertNativeLocationLink(t, n)
 		if text(loc["targetUri"]) != builtinURI {
 			t.Fatalf("Json definition URI (line %d): %#v; want %s", line, n, builtinURI)
@@ -576,13 +560,13 @@ func TestNativeJsonrtHoverDefinition(t *testing.T) {
 		}
 	}
 	// Hover on the Json type names the runtime type, with a json.go footer.
-	_, n := d.request(t, 13, "textDocument/hover", defParams(URI(main), linePos(src, 45, "Json")))
+	n := c.request(t, 13, "textDocument/hover", defParams(URI(main), linePos(src, 45, "Json")))
 	if v := assertNativeHoverValue(t, n); !strings.Contains(v, "Json") || !strings.Contains(v, "定义在 json.go") {
 		t.Fatalf("Json hover: %q", v)
 	}
 	// Json methods: Get (line 46), Len (line 47), String on the Get
 	// result (line 46).
-	for id, c := range map[int]struct {
+	for id, tc := range map[int]struct {
 		line   int
 		needle string
 		want   string
@@ -591,8 +575,8 @@ func TestNativeJsonrtHoverDefinition(t *testing.T) {
 		15: {47, "Len", "Len() int"},
 		16: {46, "String", "func (gooruntime.Json).String() string"},
 	} {
-		line, needle, want := c.line, c.needle, c.want
-		_, n := d.request(t, id, "textDocument/definition", defParams(URI(main), linePos(src, line, needle)))
+		line, needle, want := tc.line, tc.needle, tc.want
+		n := c.request(t, id, "textDocument/definition", defParams(URI(main), linePos(src, line, needle)))
 		loc := assertNativeLocationLink(t, n)
 		if text(loc["targetUri"]) != builtinURI {
 			t.Fatalf("%s definition URI: %#v; want %s", needle, n, builtinURI)
@@ -601,7 +585,7 @@ func TestNativeJsonrtHoverDefinition(t *testing.T) {
 		if a, b := sourcemap.Offset(jsonrt.Source, r.Start), sourcemap.Offset(jsonrt.Source, r.End); jsonrt.Source[a:b] != needle {
 			t.Fatalf("%s definition selected %q: %#v", needle, jsonrt.Source[a:b], n)
 		}
-		_, n = d.request(t, id+10, "textDocument/hover", defParams(URI(main), linePos(src, line, needle)))
+		n = c.request(t, id+10, "textDocument/hover", defParams(URI(main), linePos(src, line, needle)))
 		if v := assertNativeHoverValue(t, n); !strings.Contains(v, want) || !strings.Contains(v, "定义在 json.go") {
 			t.Fatalf("%s hover: %q", needle, v)
 		}
@@ -609,41 +593,40 @@ func TestNativeJsonrtHoverDefinition(t *testing.T) {
 }
 
 // TestNativeDotImportNamedArgs: named-argument labels and bare identifiers
-// of dot-imported functions answer natively. gopls has no answer for a
-// label, so only the native side is asserted there.
+// of dot-imported functions answer natively.
 func TestNativeDotImportNamedArgs(t *testing.T) {
 	ensureNativeHoverDef()
-	d, main, lib, src, libSrc, _ := startRound2Dual(t)
+	c, main, lib, src, libSrc, _ := startRound2(t)
 
 	// The dot-imported function itself: 问候 (line 44) jumps to lib.goo,
 	// and its hover shows the source signature with the named group.
-	_, n := d.request(t, 10, "textDocument/definition", defParams(URI(main), linePos(src, 44, "问候")))
+	n := c.request(t, 10, "textDocument/definition", defParams(URI(main), linePos(src, 44, "问候")))
 	assertNativeLocationLink(t, n)
 	assertDefinitionSource(t, n, URI(lib), "问候", libSrc)
-	_, n = d.request(t, 11, "textDocument/hover", defParams(URI(main), linePos(src, 44, "问候")))
+	n = c.request(t, 11, "textDocument/hover", defParams(URI(main), linePos(src, 44, "问候")))
 	if v := assertNativeHoverValue(t, n); !strings.Contains(v, "问候") || !strings.Contains(v, "{称呼 string") {
 		t.Fatalf("dot-imported function hover: %q", v)
 	}
 	// The named-argument label: 称呼 (line 44) jumps to its parameter
 	// (line 1 in lib.goo) and hovers with type and default.
-	_, n = d.request(t, 12, "textDocument/definition", defParams(URI(main), linePos(src, 44, "称呼")))
+	n = c.request(t, 12, "textDocument/definition", defParams(URI(main), linePos(src, 44, "称呼")))
 	assertNativeLocationLink(t, n)
 	assertDefinitionSource(t, n, URI(lib), "称呼", libSrc)
-	_, n = d.request(t, 13, "textDocument/hover", defParams(URI(main), linePos(src, 44, "称呼")))
+	n = c.request(t, 13, "textDocument/hover", defParams(URI(main), linePos(src, 44, "称呼")))
 	if v := assertNativeHoverValue(t, n); !strings.Contains(v, "称呼") || !strings.Contains(v, "你好") {
 		t.Fatalf("dot-imported named-argument hover: %q", v)
 	}
 	// The dot-imported type: 点 (line 38) jumps to its declaration.
-	_, n = d.request(t, 14, "textDocument/definition", defParams(URI(main), linePos(src, 38, "点")))
+	n = c.request(t, 14, "textDocument/definition", defParams(URI(main), linePos(src, 38, "点")))
 	assertNativeLocationLink(t, n)
 	assertDefinitionSource(t, n, URI(lib), "点", libSrc)
 	// A dot-imported stdlib function: strings.Contains (line 50).
-	_, n = d.request(t, 15, "textDocument/definition", defParams(URI(main), linePos(src, 50, "Contains")))
+	n = c.request(t, 15, "textDocument/definition", defParams(URI(main), linePos(src, 50, "Contains")))
 	loc := assertNativeLocationLink(t, n)
 	if !strings.HasSuffix(text(loc["targetUri"]), "/src/strings/strings.go") {
 		t.Fatalf("dot-imported stdlib definition URI: %#v", n)
 	}
-	_, n = d.request(t, 16, "textDocument/hover", defParams(URI(main), linePos(src, 50, "Contains")))
+	n = c.request(t, 16, "textDocument/hover", defParams(URI(main), linePos(src, 50, "Contains")))
 	if v := assertNativeHoverValue(t, n); !strings.Contains(v, "func strings.Contains") {
 		t.Fatalf("dot-imported stdlib hover: %q", v)
 	}
@@ -655,10 +638,10 @@ func TestNativeDotImportNamedArgs(t *testing.T) {
 // (fmt.Stringer, the unexported runtime.stringer, the universe error).
 // Standard-library packages the module does not import are out of scope
 // (see implementations): the test asserts the module + imported subset,
-// not parity with gopls's stdlib-wide list.
+// not a stdlib-wide list.
 func TestNativeImplementationExtended(t *testing.T) {
 	ensureNativeHoverDef()
-	d, main, lib, src, libSrc, _ := startRound2Dual(t)
+	c, main, lib, src, libSrc, _ := startRound2(t)
 
 	target := func(uri string, src string, line int, needle string) string {
 		pos := linePos(src, line, needle)
@@ -676,7 +659,7 @@ func TestNativeImplementationExtended(t *testing.T) {
 
 	// Module interface 形状 (line 7): 圆形, pointer receiver 指针形状,
 	// embedded promotion 盒, cross-package lib.方块.
-	_, n := d.request(t, 10, "textDocument/implementation", defParams(URI(main), linePos(src, 7, "形状")))
+	n := c.request(t, 10, "textDocument/implementation", defParams(URI(main), linePos(src, 7, "形状")))
 	targets := assertNativeImplementation(t, n)
 	for _, want := range []string{
 		target(URI(main), src, 9, "圆形"),
@@ -689,7 +672,7 @@ func TestNativeImplementationExtended(t *testing.T) {
 		}
 	}
 	// Interface method 面积 (line 7): 圆形.面积, 指针形状.面积.
-	_, n = d.request(t, 11, "textDocument/implementation", defParams(URI(main), linePos(src, 7, "面积")))
+	n = c.request(t, 11, "textDocument/implementation", defParams(URI(main), linePos(src, 7, "面积")))
 	targets = assertNativeImplementation(t, n)
 	for _, want := range []string{
 		target(URI(main), src, 11, "面积"),
@@ -701,20 +684,20 @@ func TestNativeImplementationExtended(t *testing.T) {
 	}
 	// Cross-package interface: lib.能画 (line 9 in lib.goo) is
 	// implemented by main's 画布.
-	_, n = d.request(t, 12, "textDocument/implementation", defParams(URI(lib), linePos(libSrc, 9, "能画")))
+	n = c.request(t, 12, "textDocument/implementation", defParams(URI(lib), linePos(libSrc, 9, "能画")))
 	targets = assertNativeImplementation(t, n)
 	if !targets[target(URI(main), src, 29, "画布")] {
 		t.Fatalf("implementation of 能画 missed 画布: %v", targets)
 	}
 	// Generic type: 栈[T] (line 5 in lib.goo) implements 有长度 (line 13).
-	_, n = d.request(t, 13, "textDocument/implementation", defParams(URI(main), linePos(src, 13, "有长度")))
+	n = c.request(t, 13, "textDocument/implementation", defParams(URI(main), linePos(src, 13, "有长度")))
 	targets = assertNativeImplementation(t, n)
 	if !targets[target(URI(lib), libSrc, 5, "栈")] {
 		t.Fatalf("implementation of 有长度 missed 栈: %v", targets)
 	}
 	// Concrete type 我的串 (line 15): fmt.Stringer and the unexported
 	// runtime.stringer.
-	_, n = d.request(t, 14, "textDocument/implementation", defParams(URI(main), linePos(src, 15, "我的串")))
+	n = c.request(t, 14, "textDocument/implementation", defParams(URI(main), linePos(src, 15, "我的串")))
 	targets = assertNativeImplementation(t, n)
 	if !hasURISuffix(targets, "/src/fmt/print.go") {
 		t.Fatalf("implementation of 我的串 missed fmt.Stringer: %v", targets)
@@ -724,20 +707,20 @@ func TestNativeImplementationExtended(t *testing.T) {
 	}
 	// Concrete method 我的串.String (line 17): the String methods of
 	// both interfaces.
-	_, n = d.request(t, 15, "textDocument/implementation", defParams(URI(main), linePos(src, 17, "String")))
+	n = c.request(t, 15, "textDocument/implementation", defParams(URI(main), linePos(src, 17, "String")))
 	targets = assertNativeImplementation(t, n)
 	if !hasURISuffix(targets, "/src/fmt/print.go") || !hasURISuffix(targets, "/src/runtime/error.go") {
 		t.Fatalf("implementation of 我的串.String missed an interface method: %v", targets)
 	}
 	// Concrete type 我的错 (line 19) implements the universe error.
-	_, n = d.request(t, 16, "textDocument/implementation", defParams(URI(main), linePos(src, 19, "我的错")))
+	n = c.request(t, 16, "textDocument/implementation", defParams(URI(main), linePos(src, 19, "我的错")))
 	targets = assertNativeImplementation(t, n)
 	if !hasURISuffix(targets, "/src/builtin/builtin.go") {
 		t.Fatalf("implementation of 我的错 missed error: %v", targets)
 	}
 	// Interface fmt.Stringer (line 51): the module implementer 我的串
 	// and the runtime implementer Json (goo-builtin:/json.go).
-	_, n = d.request(t, 17, "textDocument/implementation", defParams(URI(main), linePos(src, 51, "Stringer")))
+	n = c.request(t, 17, "textDocument/implementation", defParams(URI(main), linePos(src, 51, "Stringer")))
 	targets = assertNativeImplementation(t, n)
 	if !targets[target(URI(main), src, 15, "我的串")] {
 		t.Fatalf("implementation of fmt.Stringer missed 我的串: %v", targets)

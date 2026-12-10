@@ -13,21 +13,18 @@ import (
 	"testing"
 )
 
-// startNativeOnly boots a server with no gopls behind it, so a reply
-// proves the native handler answered instead of falling back to gopls:
-// a decline comes back as error -32002 instead of a gopls answer.
+// startNativeOnly boots a plain native server. It is the same as
+// startNativeTestServer, kept as a named helper for readability.
 func startNativeOnly(t *testing.T, dir string) *nativeTestClient {
 	t.Helper()
-	t.Setenv("GOO_GOPLS", "/definitely/not/gopls")
-	c := startNativeTestServer(t, dir, true)
+	c := startNativeTestServer(t, dir)
 	t.Cleanup(c.close)
 	return c
 }
 
-// Dual-path tests for the native references / rename / workspaceSymbol /
-// callHierarchy handlers: the same request goes to the gopls backend and
-// to the native backend, and the native reply must carry the same edits
-// and locations in .goo coordinates.
+// Tests for the native references / rename / workspaceSymbol /
+// callHierarchy handlers: replies must carry the edits and locations
+// in .goo coordinates.
 
 // writeRefsFixture builds a two-package module with no .go files, so the
 // native rename path is allowed to answer.
@@ -45,8 +42,8 @@ func writeRefsFixture(t *testing.T) (dir, main, lib string, src, libSrc string) 
 	return dir, main, lib, src, libSrc
 }
 
-func openRefsFixture(d *dual, main string, src string) {
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+func openRefsFixture(c *nativeTestClient, main string, src string) {
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
 }
 
 // renameEdits flattens a WorkspaceEdit's documentChanges into
@@ -117,26 +114,25 @@ func TestNativeReferencesGoFiles(t *testing.T) {
 
 func TestNativeRefs(t *testing.T) {
 	dir, main, lib, src, _ := writeRefsFixture(t)
-	d := startDual(t, dir)
-	openRefsFixture(d, main, src)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	openRefsFixture(c, main, src)
 	pos := sourcemap.At(src, strings.LastIndex(src, "问好"))
 
-	g, n := d.request(t, 7, "textDocument/references", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": pos, "context": map[string]any{"includeDeclaration": true}})
-	for name, m := range map[string]Message{"gopls": g, "native": n} {
-		list, _ := m["result"].([]any)
-		if len(list) < 2 {
-			t.Fatalf("%s references: %#v", name, m)
-		}
-		for _, v := range list {
-			loc := obj(v)
-			if !strings.HasSuffix(text(loc["uri"]), ".goo") {
-				t.Fatalf("%s reference leaked a non-.goo URI: %#v", name, m)
-			}
+	n := c.request(t, 7, "textDocument/references", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": pos, "context": map[string]any{"includeDeclaration": true}})
+	list, _ := n["result"].([]any)
+	if len(list) < 2 {
+		t.Fatalf("references: %#v", n)
+	}
+	for _, v := range list {
+		loc := obj(v)
+		if !strings.HasSuffix(text(loc["uri"]), ".goo") {
+			t.Fatalf("reference leaked a non-.goo URI: %#v", n)
 		}
 	}
 	// Without the declaration there is exactly one use in main.goo.
-	_, n2 := d.request(t, 8, "textDocument/references", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": pos, "context": map[string]any{"includeDeclaration": false}})
-	list, _ := n2["result"].([]any)
+	n2 := c.request(t, 8, "textDocument/references", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": pos, "context": map[string]any{"includeDeclaration": false}})
+	list, _ = n2["result"].([]any)
 	if len(list) != 1 {
 		t.Fatalf("native references without declaration: %#v", n2)
 	}
@@ -145,15 +141,16 @@ func TestNativeRefs(t *testing.T) {
 
 func TestNativeRename(t *testing.T) {
 	dir, main, lib, src, _ := writeRefsFixture(t)
-	d := startDual(t, dir)
-	openRefsFixture(d, main, src)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	openRefsFixture(c, main, src)
 
 	// Same-file rename: declaration + use, both in main.goo, source name.
 	pos := sourcemap.At(src, strings.LastIndex(src, "问好"))
-	g, n := d.request(t, 3, "textDocument/rename", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": pos, "newName": "欢迎"})
-	gedits, nedits := renameEdits(t, g), renameEdits(t, n)
-	if len(gedits[URI(main)]) != 2 || len(nedits[URI(main)]) != 2 {
-		t.Fatalf("same-file rename counts gopls=%v native=%v", gedits, nedits)
+	n := c.request(t, 3, "textDocument/rename", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": pos, "newName": "欢迎"})
+	nedits := renameEdits(t, n)
+	if len(nedits[URI(main)]) != 2 {
+		t.Fatalf("same-file rename counts native=%v", nedits)
 	}
 	for _, e := range nedits[URI(main)] {
 		if text(e["newText"]) != "欢迎" {
@@ -168,8 +165,8 @@ func TestNativeRename(t *testing.T) {
 
 	// Cross-package rename: declaration in lib.goo + use in main.goo.
 	crossPos := sourcemap.At(src, strings.LastIndex(src, "公开函数"))
-	g, n = d.request(t, 10, "textDocument/rename", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": crossPos, "newName": "重新命名"})
-	gedits, nedits = renameEdits(t, g), renameEdits(t, n)
+	n = c.request(t, 10, "textDocument/rename", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": crossPos, "newName": "重新命名"})
+	nedits = renameEdits(t, n)
 	count := func(edits map[string][]map[string]any) int {
 		total := 0
 		for _, list := range edits {
@@ -182,18 +179,18 @@ func TestNativeRename(t *testing.T) {
 		}
 		return total
 	}
-	if count(gedits) < 2 || count(nedits) < 2 {
-		t.Fatalf("cross-package rename counts gopls=%v native=%v", gedits, nedits)
+	if count(nedits) < 2 {
+		t.Fatalf("cross-package rename counts native=%v", nedits)
 	}
 	if len(nedits[URI(lib)]) != 1 || len(nedits[URI(main)]) != 1 {
 		t.Fatalf("cross-package rename files: %#v", nedits)
 	}
 }
 
-func TestNativeRenameGoFallback(t *testing.T) {
+func TestNativeRenameGoOccurrenceErrors(t *testing.T) {
 	// The symbol is also referenced from a .go file, so the native
-	// handler must decline and gopls must rename the Go side with the
-	// generated Goo_ name. Same fixture shape as TestGoplsDefinitionAndRename.
+	// rename cannot keep the Go side consistent: it fails with an
+	// error instead of renaming only the .goo uses.
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/lsp\n\ngo 1.27\n"), 0644)
 	goSource := "package main\nfunc FromGo() string { return Goo_问好() }\n"
@@ -202,36 +199,35 @@ func TestNativeRenameGoFallback(t *testing.T) {
 	src := "package main\n\npub func 问好() string { return \"hello\" }\n\nfunc main() { println(问好()) }\n"
 	main := filepath.Join(dir, "main.goo")
 	os.WriteFile(main, []byte(src), 0644)
-	d := startDual(t, dir)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSource}})
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSource}})
 	pos := sourcemap.At(src, strings.LastIndex(src, "问好"))
-	g, n := d.request(t, 3, "textDocument/rename", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": pos, "newName": "欢迎"})
-	for name, m := range map[string]Message{"gopls": g, "native": n} {
-		edits := renameEdits(t, m)
-		goEdits := edits[URI(goName)]
-		if len(goEdits) == 0 {
-			t.Fatalf("%s rename omitted Go references: %#v", name, m)
-		}
-		for _, e := range goEdits {
-			if text(e["newText"]) != "Goo_欢迎" {
-				t.Fatalf("%s rename breaks Go source: %#v", name, m)
-			}
-		}
-		if len(edits[URI(main)]) == 0 {
-			t.Fatalf("%s rename omitted .goo references: %#v", name, m)
-		}
+	n := c.request(t, 3, "textDocument/rename", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": pos, "newName": "欢迎"})
+	if n["error"] == nil || n["result"] != nil {
+		t.Fatalf("rename with .go occurrences should fail: %#v", n)
+	}
+	if !strings.Contains(text(obj(n["error"])["message"]), ".go") {
+		t.Fatalf("rename error should name the .go files: %#v", n)
+	}
+	// References still report the .go occurrence.
+	refs := c.request(t, 4, "textDocument/references", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": pos, "context": map[string]any{"includeDeclaration": true}})
+	list, _ := refs["result"].([]any)
+	if len(list) != 3 {
+		t.Fatalf("references with .go file: %#v", refs)
 	}
 }
 
 func TestNativeWorkspaceSymbol(t *testing.T) {
 	dir, main, lib, src, _ := writeRefsFixture(t)
-	d := startDual(t, dir)
-	openRefsFixture(d, main, src)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	openRefsFixture(c, main, src)
 	// A references request first: workspace/symbol carries no document,
 	// so it is not queued behind the analysis like document requests.
 	pos := sourcemap.At(src, strings.LastIndex(src, "问好"))
-	d.request(t, 7, "textDocument/references", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": pos, "context": map[string]any{"includeDeclaration": true}})
+	c.request(t, 7, "textDocument/references", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": pos, "context": map[string]any{"includeDeclaration": true}})
 
 	names := func(m Message) map[string]string {
 		out := map[string]string{}
@@ -242,19 +238,19 @@ func TestNativeWorkspaceSymbol(t *testing.T) {
 		}
 		return out
 	}
-	_, n := d.request(t, 11, "workspace/symbol", map[string]any{"query": "问"})
+	n := c.request(t, 11, "workspace/symbol", map[string]any{"query": "问"})
 	if got := names(n); got["问好"] != URI(main) {
 		t.Fatalf("workspace symbol 问: %#v", n)
 	}
-	_, n = d.request(t, 12, "workspace/symbol", map[string]any{"query": "wh"})
+	n = c.request(t, 12, "workspace/symbol", map[string]any{"query": "wh"})
 	if got := names(n); got["问好"] != URI(main) {
 		t.Fatalf("workspace symbol wh (pinyin): %#v", n)
 	}
-	_, n = d.request(t, 13, "workspace/symbol", map[string]any{"query": "公开"})
+	n = c.request(t, 13, "workspace/symbol", map[string]any{"query": "公开"})
 	if got := names(n); got["公开函数"] != URI(lib) {
 		t.Fatalf("workspace symbol 公开: %#v", n)
 	}
-	_, n = d.request(t, 14, "workspace/symbol", map[string]any{"query": ""})
+	n = c.request(t, 14, "workspace/symbol", map[string]any{"query": ""})
 	if got := names(n); len(got) < 3 || got["问好"] != URI(main) || got["main"] != URI(main) || got["公开函数"] != URI(lib) {
 		t.Fatalf("workspace symbol empty query: %#v", n)
 	}
@@ -314,8 +310,9 @@ func TestNativeWorkspaceSymbolFields(t *testing.T) {
 
 func TestNativeCallHierarchy(t *testing.T) {
 	dir, main, _, src, _ := writeRefsFixture(t)
-	d := startDual(t, dir)
-	openRefsFixture(d, main, src)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	openRefsFixture(c, main, src)
 
 	prepare := func(id int, client *nativeTestClient, pos sourcemap.Position) Message {
 		client.send(id, "textDocument/prepareCallHierarchy", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": pos})
@@ -323,7 +320,7 @@ func TestNativeCallHierarchy(t *testing.T) {
 	}
 	// prepare on the 问好 use: the item is the 问好 declaration.
 	pos := sourcemap.At(src, strings.LastIndex(src, "问好"))
-	pm := prepare(15, d.native, pos)
+	pm := prepare(15, c, pos)
 	items, _ := pm["result"].([]any)
 	if len(items) != 1 {
 		t.Fatalf("native prepareCallHierarchy: %#v", pm)
@@ -339,8 +336,8 @@ func TestNativeCallHierarchy(t *testing.T) {
 	}
 
 	// incoming: main calls 问好 once.
-	d.native.send(16, "callHierarchy/incomingCalls", map[string]any{"item": item})
-	in := d.native.wait(16)
+	c.send(16, "callHierarchy/incomingCalls", map[string]any{"item": item})
+	in := c.wait(16)
 	calls, _ := in["result"].([]any)
 	if len(calls) != 1 {
 		t.Fatalf("native incomingCalls: %#v", in)
@@ -356,13 +353,13 @@ func TestNativeCallHierarchy(t *testing.T) {
 	// outgoing: main calls 问好, lib.公开函数 and the println builtin
 	// (builtins report their builtin.go declaration).
 	mainPos := sourcemap.At(src, strings.Index(src, "func main"))
-	pm = prepare(17, d.native, mainPos)
+	pm = prepare(17, c, mainPos)
 	items, _ = pm["result"].([]any)
 	if len(items) != 1 || text(obj(items[0])["name"]) != "main" {
 		t.Fatalf("native prepareCallHierarchy for main: %#v", pm)
 	}
-	d.native.send(18, "callHierarchy/outgoingCalls", map[string]any{"item": obj(items[0])})
-	out := d.native.wait(18)
+	c.send(18, "callHierarchy/outgoingCalls", map[string]any{"item": obj(items[0])})
+	out := c.wait(18)
 	ocalls, _ := out["result"].([]any)
 	toNames := map[string]bool{}
 	for _, c := range ocalls {
@@ -372,18 +369,11 @@ func TestNativeCallHierarchy(t *testing.T) {
 		t.Fatalf("native outgoingCalls: %#v", out)
 	}
 
-	// The gopls side answers prepare the same way.
-	gpm := prepare(19, d.gopls, pos)
-	gitems, _ := gpm["result"].([]any)
-	if len(gitems) != 1 || text(obj(gitems[0])["name"]) != "问好" {
-		t.Fatalf("gopls prepareCallHierarchy: %#v", gpm)
-	}
 }
 
 func TestNativeCallHierarchyExternal(t *testing.T) {
 	// Call hierarchy covers .go/stdlib callees, builtins and method
-	// values. Native-only server: a decline would come back as an
-	// error instead of a gopls answer.
+	// values.
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/hier\n\ngo 1.27\n"), 0644)
 	src := "package main\n\nimport \"fmt\"\nimport \"strings\"\n\ntype 工具 struct {\n\t名字 string\n}\n\nfunc (t 工具) 问好() string { return \"你好\" + t.名字 }\n\nfunc 用方法值(t 工具) string {\n\tf := t.问好\n\treturn f()\n}\n\nfunc 主() {\n\tt := 工具{名字: \"世界\"}\n\tprintln(t.问好())\n\tfmt.Println(strings.Contains(\"abc\", \"b\"), len(\"abc\"))\n\t_ = 用方法值(t)\n}\n\nfunc main() { 主() }\n"
@@ -535,7 +525,7 @@ func TestNativeRenameSyntheticNode(t *testing.T) {
 	// stdlib calls; none of them marks an object synthetic. The guard
 	// stays as defence: a checked occurrence whose position does not
 	// spell an identifier can never be edited safely, so the native
-	// rename must decline to gopls instead of writing an edit at a
+	// rename must fail instead of writing an edit at a
 	// wrong span. This test pins that rule by fabricating exactly that
 	// shape on a real analysis: a use of 问好 whose identifier sits on
 	// the `*` of the pointer receiver.
@@ -600,8 +590,9 @@ func TestNativeRenameSyntheticNode(t *testing.T) {
 	if len(idx.byObj[target]) != 2 {
 		t.Fatalf("real occurrences lost: %#v", idx.byObj[target])
 	}
-	// The guard must decline so the request falls back to gopls.
-	if handled, err := nativeRename(testServerWithOutputs(r), renameMsg()); err != nil || handled {
-		t.Fatalf("synthetic rename answered: handled=%v err=%v", handled, err)
+	// The guard must fail the request instead of writing an edit at a
+	// wrong span.
+	if handled, err := nativeRename(testServerWithOutputs(r), renameMsg()); err == nil || handled {
+		t.Fatalf("synthetic rename did not fail: handled=%v err=%v", handled, err)
 	}
 }

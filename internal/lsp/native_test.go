@@ -11,11 +11,8 @@ import (
 	"time"
 )
 
-// Dual-path test framework: the same fixture boots two servers, one on the
-// gopls backend and one on the native backend. The same request goes to
-// both and the test compares the replies. Native handlers that are not
-// implemented yet fall back to gopls, so a dual test passes as soon as the
-// plumbing works and keeps passing while features migrate one by one.
+// Test client for the native LSP server: one server over in-memory pipes,
+// speaking JSON-RPC with Content-Length framing like a real client.
 
 type nativeTestClient struct {
 	t         *testing.T
@@ -26,12 +23,11 @@ type nativeTestClient struct {
 	closeFn   func()
 }
 
-func startNativeTestServer(t *testing.T, dir string, native bool) *nativeTestClient {
+func startNativeTestServer(t *testing.T, dir string) *nativeTestClient {
 	t.Helper()
 	serverRead, clientWrite := io.Pipe()
 	clientRead, serverWrite := io.Pipe()
 	s := New(serverWrite)
-	s.Native = native
 	done := make(chan error, 1)
 	go func() { done <- s.Serve(serverRead) }()
 	c := &nativeTestClient{t: t, w: &Writer{w: clientWrite}, responses: make(chan Message, 100), done: done}
@@ -66,7 +62,7 @@ func startNativeTestServer(t *testing.T, dir string, native bool) *nativeTestCli
 	})
 	m := c.wait(1)
 	if m["error"] != nil {
-		t.Fatalf("initialize (%v): %#v", native, m)
+		t.Fatalf("initialize: %#v", m)
 	}
 	c.send(0, "initialized", map[string]any{})
 	return c
@@ -81,6 +77,13 @@ func (c *nativeTestClient) send(id int, method string, params any) {
 	if err := c.w.Write(m); err != nil {
 		c.t.Fatal(err)
 	}
+}
+
+// request sends a request and returns its reply.
+func (c *nativeTestClient) request(t *testing.T, id int, method string, params any) Message {
+	t.Helper()
+	c.send(id, method, params)
+	return c.wait(id)
 }
 
 func (c *nativeTestClient) wait(id int) Message {
@@ -130,33 +133,7 @@ func (c *nativeTestClient) take(pred func(Message) bool, id int) Message {
 
 func (c *nativeTestClient) close() { c.closeFn() }
 
-// dual runs one fixture under both backends.
-type dual struct {
-	gopls, native *nativeTestClient
-}
-
-func startDual(t *testing.T, dir string) *dual {
-	t.Helper()
-	d := &dual{gopls: startNativeTestServer(t, dir, false), native: startNativeTestServer(t, dir, true)}
-	t.Cleanup(func() { d.gopls.close(); d.native.close() })
-	return d
-}
-
-// send delivers a notification to both servers.
-func (d *dual) send(id int, method string, params any) {
-	d.gopls.send(id, method, params)
-	d.native.send(id, method, params)
-}
-
-// request sends the same request to both servers and returns both replies.
-func (d *dual) request(t *testing.T, id int, method string, params any) (Message, Message) {
-	t.Helper()
-	d.gopls.send(id, method, params)
-	d.native.send(id, method, params)
-	return d.gopls.wait(id), d.native.wait(id)
-}
-
-func writeDualFixture(t *testing.T) (dir, main string) {
+func writeNativeFixture(t *testing.T) (dir, main string) {
 	t.Helper()
 	dir = t.TempDir()
 	os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/dual\n\ngo 1.27\n"), 0644)
@@ -165,31 +142,35 @@ func writeDualFixture(t *testing.T) (dir, main string) {
 	return dir, main
 }
 
-func TestNativeDispatchFallback(t *testing.T) {
-	// A handler that declines must fall through to gopls; a handler that
-	// answers must short-circuit it. .go documents must never go native.
+func TestNativeDispatchDecline(t *testing.T) {
+	// A handler that declines is answered with the method-appropriate
+	// empty result (null for an unknown method here); a handler that
+	// answers short-circuits. There is no backend left to fall back to.
 	called := false
 	registerNative("textDocument/__testNative", func(s *Server, m Message) (bool, error) {
 		called = true
 		return false, nil
 	})
 	defer delete(nativeHandlers, "textDocument/__testNative")
-	dir, main := writeDualFixture(t)
-	c := startNativeTestServer(t, dir, true)
+	dir, main := writeNativeFixture(t)
+	c := startNativeTestServer(t, dir)
 	defer c.close()
 	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": "package main\n\npub func 问好() string { return \"hello\" }\n\nfunc main() { println(问好()) }\n"}})
-	// Declining handler: request still answered (by gopls fallback).
+	// Declining handler: request still answered, with a null result.
 	c.send(2, "textDocument/__testNative", map[string]any{"textDocument": map[string]any{"uri": URI(main)}})
 	resp := c.wait(2)
 	if !called {
 		t.Fatal("declining native handler was not called")
 	}
-	if resp["error"] == nil && resp["result"] == nil {
-		t.Fatalf("fallback produced no reply: %#v", resp)
+	if resp["error"] != nil || resp["result"] != nil {
+		t.Fatalf("declined request reply: %#v", resp)
 	}
 }
 
-func TestNativeGoFilesStayOnGopls(t *testing.T) {
+func TestNativeGoFilesNotHandled(t *testing.T) {
+	// .go documents are never handled natively: the extension routes
+	// plain Go to the Go extension. The native handler must not run,
+	// and the request is answered with a null result.
 	called := false
 	registerNative("textDocument/definition", func(s *Server, m Message) (bool, error) {
 		called = true
@@ -197,10 +178,10 @@ func TestNativeGoFilesStayOnGopls(t *testing.T) {
 		return true, nil
 	})
 	defer delete(nativeHandlers, "textDocument/definition")
-	dir, main := writeDualFixture(t)
+	dir, main := writeNativeFixture(t)
 	goName := filepath.Join(dir, "helper.go")
 	os.WriteFile(goName, []byte("package main\nfunc GoHelper() string { return \"go\" }\n"), 0644)
-	c := startNativeTestServer(t, dir, true)
+	c := startNativeTestServer(t, dir)
 	defer c.close()
 	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": "package main\n\nfunc main() { println(GoHelper()) }\n"}})
 	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": "package main\nfunc GoHelper() string { return \"go\" }\n"}})
@@ -209,36 +190,34 @@ func TestNativeGoFilesStayOnGopls(t *testing.T) {
 	if called {
 		t.Fatal("native handler ran for a .go document")
 	}
-	if m["error"] != nil {
-		t.Fatalf("gopls definition for .go file failed: %#v", m)
+	if m["error"] != nil || m["result"] != nil {
+		t.Fatalf(".go definition reply: %#v", m)
 	}
 }
 
-func TestNativeOnlyInitialize(t *testing.T) {
-	t.Setenv("GOO_GOPLS", "/definitely/not/gopls")
-	dir, _ := writeDualFixture(t)
-	c := startNativeTestServer(t, dir, true)
+func TestNativeInitialize(t *testing.T) {
+	dir, _ := writeNativeFixture(t)
+	c := startNativeTestServer(t, dir)
 	defer c.close()
-	// Reaching here means initialize succeeded without gopls; capabilities
-	// come from the native registry (formatting is always advertised).
+	// Capabilities come from the native registry (formatting is always
+	// advertised).
 	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(filepath.Join(dir, "main.goo")), "languageId": "goo", "version": 1, "text": "package main\n"}})
 	c.send(5, "textDocument/formatting", map[string]any{"textDocument": map[string]any{"uri": URI(filepath.Join(dir, "main.goo"))}, "options": map[string]any{"tabSize": 4, "insertSpaces": true}})
 	m := c.wait(5)
 	if m["error"] != nil || m["result"] == nil {
-		t.Fatalf("native-only formatting failed: %#v", m)
+		t.Fatalf("native formatting failed: %#v", m)
 	}
 }
 
-func TestDualCompletionPlumbing(t *testing.T) {
-	// No native completion handler is registered yet, so both sides answer
-	// via gopls. This test proves the dual harness itself works.
-	dir, main := writeDualFixture(t)
-	d := startDual(t, dir)
+func TestNativeCompletionPlumbing(t *testing.T) {
+	dir, main := writeNativeFixture(t)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
 	src := "package main\n\npub func 问好() string { return \"hello\" }\n\nfunc main() { println(问好()) }\n"
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
-	g, n := d.request(t, 7, "textDocument/completion", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": sourcemap.At(src, strings.LastIndex(src, "问好")+len("问好"))})
-	if g["error"] != nil || n["error"] != nil {
-		t.Fatalf("gopls=%#v native=%#v", g, n)
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+	n := c.request(t, 7, "textDocument/completion", map[string]any{"textDocument": map[string]any{"uri": URI(main)}, "position": sourcemap.At(src, strings.LastIndex(src, "问好")+len("问好"))})
+	if n["error"] != nil {
+		t.Fatalf("native=%#v", n)
 	}
 	labels := func(m Message) map[string]bool {
 		out := map[string]bool{}
@@ -248,7 +227,7 @@ func TestDualCompletionPlumbing(t *testing.T) {
 		}
 		return out
 	}
-	if !labels(g)["问好"] || !labels(n)["问好"] {
-		t.Fatalf("completion lost 问好: gopls=%v native=%v", labels(g), labels(n))
+	if !labels(n)["问好"] {
+		t.Fatalf("completion lost 问好: native=%v", labels(n))
 	}
 }

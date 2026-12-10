@@ -41,9 +41,9 @@ func completionLabels(m Message) map[string]map[string]any {
 	return out
 }
 
-func completionAt(t *testing.T, d *dual, id int, uri, src string, offset int) (Message, Message) {
+func completionAt(t *testing.T, c *nativeTestClient, id int, uri, src string, offset int) Message {
 	t.Helper()
-	return d.request(t, id, "textDocument/completion", map[string]any{
+	return c.request(t, id, "textDocument/completion", map[string]any{
 		"textDocument": map[string]any{"uri": uri},
 		"position":     sourcemap.At(src, offset),
 	})
@@ -51,14 +51,15 @@ func completionAt(t *testing.T, d *dual, id int, uri, src string, offset int) (M
 
 func TestNativeCompletion(t *testing.T) {
 	dir, uris := writeNativeCompletionFixture(t)
-	d := startDual(t, dir)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
 	mainURI := uris["main.goo"]
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uris["utils/utils.goo"], "languageId": "goo", "version": 1, "text": nativeCompletionUtils}})
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": mainURI, "languageId": "goo", "version": 1, "text": nativeCompletionMain}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uris["utils/utils.goo"], "languageId": "goo", "version": 1, "text": nativeCompletionUtils}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": mainURI, "languageId": "goo", "version": 1, "text": nativeCompletionMain}})
 	src := nativeCompletionMain
 
 	// Chinese function name, completed from a Chinese prefix.
-	_, n := completionAt(t, d, 10, mainURI, src, strings.Index(src, "_ = 问")+len("_ = 问"))
+	n := completionAt(t, c, 10, mainURI, src, strings.Index(src, "_ = 问")+len("_ = 问"))
 	if n["error"] != nil {
 		t.Fatalf("native completion (问): %#v", n)
 	}
@@ -66,14 +67,10 @@ func TestNativeCompletion(t *testing.T) {
 		t.Fatalf("native completion lost 问候: %#v", n)
 	}
 
-	// Pinyin completion: hzxt -> 绘制线条 (same shape as the gopls
-	// server test, which asserts the same label from its backend).
-	g, n := completionAt(t, d, 11, mainURI, src, strings.Index(src, "_ = hzxt")+len("_ = hzxt"))
+	// Pinyin completion: hzxt -> 绘制线条.
+	n = completionAt(t, c, 11, mainURI, src, strings.Index(src, "_ = hzxt")+len("_ = hzxt"))
 	if _, ok := completionLabels(n)["绘制线条"]; !ok {
 		t.Fatalf("native pinyin completion lost 绘制线条: %#v", n)
-	}
-	if _, ok := completionLabels(g)["绘制线条"]; !ok {
-		t.Fatalf("gopls pinyin completion lost 绘制线条: %#v", g)
 	}
 	// The native item must replace exactly the typed query.
 	item := completionLabels(n)["绘制线条"]
@@ -84,7 +81,7 @@ func TestNativeCompletion(t *testing.T) {
 	}
 
 	// Named argument of 绘制线条, completed from a Chinese prefix.
-	_, n = completionAt(t, d, 12, mainURI, src, strings.Index(src, "绘制线条(1, 2, 宽)")+len("绘制线条(1, 2, 宽)"))
+	n = completionAt(t, c, 12, mainURI, src, strings.Index(src, "绘制线条(1, 2, 宽)")+len("绘制线条(1, 2, 宽)"))
 	item, ok := completionLabels(n)["宽度"]
 	if !ok {
 		t.Fatalf("native named-argument completion lost 宽度: %#v", n)
@@ -94,15 +91,15 @@ func TestNativeCompletion(t *testing.T) {
 	}
 
 	// Cross-package member: utils.获 -> 获取数据 under its source name.
-	_, n = completionAt(t, d, 13, mainURI, src, strings.Index(src, "_ = utils.获")+len("_ = utils.获"))
+	n = completionAt(t, c, 13, mainURI, src, strings.Index(src, "_ = utils.获")+len("_ = utils.获"))
 	if _, ok := completionLabels(n)["获取数据"]; !ok {
 		t.Fatalf("native cross-package completion lost 获取数据: %#v", n)
 	}
 
 	// Import path completion, with the caret inside a partial path.
 	partial := strings.Replace(src, `import "example.com/native/utils"`, `import "example.com/native/uti"`, 1)
-	d.send(0, "textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": mainURI, "version": 2}, "contentChanges": []any{map[string]any{"text": partial}}})
-	_, n = completionAt(t, d, 14, mainURI, partial, strings.Index(partial, `import "example.com/native/uti"`)+len(`import "example.com/native/uti`))
+	c.send(0, "textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": mainURI, "version": 2}, "contentChanges": []any{map[string]any{"text": partial}}})
+	n = completionAt(t, c, 14, mainURI, partial, strings.Index(partial, `import "example.com/native/uti"`)+len(`import "example.com/native/uti`))
 	if n["error"] != nil {
 		t.Fatalf("native import-path completion: %#v", n)
 	}
@@ -113,17 +110,18 @@ func TestNativeCompletion(t *testing.T) {
 
 func TestNativeCompletionResolve(t *testing.T) {
 	dir, uris := writeNativeCompletionFixture(t)
-	d := startDual(t, dir)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
 	mainURI := uris["main.goo"]
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uris["utils/utils.goo"], "languageId": "goo", "version": 1, "text": nativeCompletionUtils}})
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": mainURI, "languageId": "goo", "version": 1, "text": nativeCompletionMain}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uris["utils/utils.goo"], "languageId": "goo", "version": 1, "text": nativeCompletionUtils}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": mainURI, "languageId": "goo", "version": 1, "text": nativeCompletionMain}})
 	src := nativeCompletionMain
-	_, n := completionAt(t, d, 10, mainURI, src, strings.Index(src, "_ = hzxt")+len("_ = hzxt"))
+	n := completionAt(t, c, 10, mainURI, src, strings.Index(src, "_ = hzxt")+len("_ = hzxt"))
 	item, ok := completionLabels(n)["绘制线条"]
 	if !ok {
 		t.Fatalf("no 绘制线条 item to resolve: %#v", n)
 	}
-	_, resolved := d.request(t, 11, "completionItem/resolve", item)
+	resolved := c.request(t, 11, "completionItem/resolve", item)
 	if resolved["error"] != nil {
 		t.Fatalf("native resolve: %#v", resolved)
 	}
@@ -136,12 +134,12 @@ func TestNativeCompletionResolve(t *testing.T) {
 	}
 
 	// A cross-package member resolves from the other package's function.
-	_, n = completionAt(t, d, 12, mainURI, src, strings.Index(src, "_ = utils.获")+len("_ = utils.获"))
+	n = completionAt(t, c, 12, mainURI, src, strings.Index(src, "_ = utils.获")+len("_ = utils.获"))
 	item, ok = completionLabels(n)["获取数据"]
 	if !ok {
 		t.Fatalf("no 获取数据 item to resolve: %#v", n)
 	}
-	_, resolved = d.request(t, 13, "completionItem/resolve", item)
+	resolved = c.request(t, 13, "completionItem/resolve", item)
 	if resolved["error"] != nil {
 		t.Fatalf("native resolve (cross-package): %#v", resolved)
 	}

@@ -100,11 +100,12 @@ func TestNativeTokens(t *testing.T) {
 	}
 	dir, main := writeNativeTokensFixture(t)
 	src := nativeTokensFixture
-	d := startDual(t, dir)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
-	g, n := d.request(t, 7, "textDocument/semanticTokens/full", map[string]any{"textDocument": map[string]any{"uri": URI(main)}})
-	if g["error"] != nil || n["error"] != nil {
-		t.Fatalf("gopls=%#v native=%#v", g, n)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+	n := c.request(t, 7, "textDocument/semanticTokens/full", map[string]any{"textDocument": map[string]any{"uri": URI(main)}})
+	if n["error"] != nil {
+		t.Fatalf("native=%#v", n)
 	}
 	data, ok := obj(n["result"])["data"].([]any)
 	if !ok || len(data) == 0 {
@@ -170,8 +171,8 @@ func TestNativeTokens(t *testing.T) {
 	// An empty document still answers with an empty array, not an error.
 	empty := filepath.Join(dir, "empty.goo")
 	os.WriteFile(empty, []byte(""), 0644)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(empty), "languageId": "goo", "version": 1, "text": ""}})
-	_, n2 := d.request(t, 9, "textDocument/semanticTokens/full", map[string]any{"textDocument": map[string]any{"uri": URI(empty)}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(empty), "languageId": "goo", "version": 1, "text": ""}})
+	n2 := c.request(t, 9, "textDocument/semanticTokens/full", map[string]any{"textDocument": map[string]any{"uri": URI(empty)}})
 	if n2["error"] != nil {
 		t.Fatalf("empty doc tokens: %#v", n2)
 	}
@@ -183,15 +184,16 @@ func TestNativeTokens(t *testing.T) {
 func TestNativeTokensInlayHints(t *testing.T) {
 	dir, main := writeNativeTokensFixture(t)
 	src := nativeTokensFixture
-	d := startDual(t, dir)
-	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
 	end := sourcemap.At(src, len(src))
-	g, n := d.request(t, 8, "textDocument/inlayHint", map[string]any{
+	n := c.request(t, 8, "textDocument/inlayHint", map[string]any{
 		"textDocument": map[string]any{"uri": URI(main)},
 		"range":        map[string]any{"start": map[string]any{"line": 0, "character": 0}, "end": end},
 	})
-	if g["error"] != nil || n["error"] != nil {
-		t.Fatalf("gopls=%#v native=%#v", g, n)
+	if n["error"] != nil {
+		t.Fatalf("native=%#v", n)
 	}
 	hints, _ := n["result"].([]any)
 	if len(hints) == 0 {

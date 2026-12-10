@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
 	"goo/internal/compiler"
 	jsonrt "goo/internal/jsonrt"
 	"goo/internal/project"
