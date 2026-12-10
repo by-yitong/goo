@@ -8,7 +8,9 @@
 package lsp
 
 import (
+	"bytes"
 	"go/ast"
+	"go/printer"
 	"go/token"
 	"go/types"
 	"goo/internal/compiler"
@@ -222,17 +224,62 @@ func nativeDocumentHighlight(s *Server, m Message) (bool, error) {
 	for id := range d.f.Info.Defs {
 		written[id.Pos()] = true
 	}
+	// markWrite records the identifier actually written by a write
+	// through x (assignment LHS, ++/-- operand, range variable): a bare
+	// identifier, the field of a selector, or the base of a *-chain.
+	// An index base or a selector base is only read, never written:
+	// in 列表[0] += 1 the slice header is read, in 盒.值++ the
+	// variable 盒 is read; only 值 (or *指针's 指针) is written.
+	markWrite := func(x ast.Expr) {
+	unwrap:
+		for {
+			switch v := x.(type) {
+			case *ast.ParenExpr:
+				x = v.X
+			case *ast.StarExpr:
+				x = v.X
+			default:
+				break unwrap
+			}
+		}
+		switch v := x.(type) {
+		case *ast.Ident:
+			written[v.Pos()] = true
+		case *ast.SelectorExpr:
+			written[v.Sel.Pos()] = true
+		}
+	}
 	ast.Inspect(d.f.AST, func(n ast.Node) bool {
 		switch n := n.(type) {
 		case *ast.AssignStmt:
 			for _, lhs := range n.Lhs {
-				if id, ok := lhs.(*ast.Ident); ok {
-					written[id.Pos()] = true
-				}
+				markWrite(lhs)
 			}
 		case *ast.IncDecStmt:
-			if id, ok := n.X.(*ast.Ident); ok {
-				written[id.Pos()] = true
+			markWrite(n.X)
+		case *ast.RangeStmt:
+			// for k = range ... assigns to k on every iteration; with
+			// := the key/value are definitions, already marked above.
+			if n.Key != nil {
+				markWrite(n.Key)
+			}
+			if n.Value != nil {
+				markWrite(n.Value)
+			}
+		case *ast.CompositeLit:
+			// A struct literal initialises its fields: 盒子{值: 1}
+			// writes 值. Map keys are reads, so only mark when the
+			// literal's type is a struct.
+			if t := d.f.Info.TypeOf(n); t != nil {
+				if _, isStruct := t.Underlying().(*types.Struct); isStruct {
+					for _, e := range n.Elts {
+						if kv, ok := e.(*ast.KeyValueExpr); ok {
+							if id, ok := kv.Key.(*ast.Ident); ok {
+								written[id.Pos()] = true
+							}
+						}
+					}
+				}
 			}
 		}
 		return true
@@ -338,15 +385,46 @@ func nativeSelectionRange(s *Server, m Message) (bool, error) {
 		// chain runs outer -> inner; reverse it below.
 		type span struct{ start, end int }
 		chain := []span{}
-		ast.Inspect(d.f.AST, func(n ast.Node) bool {
+		add := func(n ast.Node) {
 			start, end, ok := nodeOffsets(d, n)
 			if !ok {
-				return true
+				return
 			}
 			if start <= off && off <= end {
 				chain = append(chain, span{start, end})
 			}
+		}
+		ast.Inspect(d.f.AST, func(n ast.Node) bool {
+			add(n)
 			return true
+		})
+		// Catch blocks live outside the main tree: Ext.Catch bodies are
+		// only reachable through the map, and lowering consumes the
+		// ParenExpr that owns the catch (its RHS is replaced by a
+		// synthetic expression), so neither the catch expression nor
+		// its body is reliably in the tree above. Walk them here so a
+		// cursor inside a catch block gets the full chain.
+		for paren, c := range d.f.Ext.Catch {
+			add(paren)
+			if c.Name != nil {
+				add(c.Name)
+			}
+			if c.Body != nil {
+				ast.Inspect(c.Body, func(n ast.Node) bool {
+					add(n)
+					return true
+				})
+			}
+		}
+		// The union mixes the lowered tree with the source catch
+		// subtree, so order it outer -> inner by span size instead of
+		// relying on visit order (map iteration is random).
+		sort.SliceStable(chain, func(i, j int) bool {
+			li, lj := chain[i].end-chain[i].start, chain[j].end-chain[j].start
+			if li != lj {
+				return li > lj
+			}
+			return chain[i].start < chain[j].start
 		})
 		if len(chain) == 0 {
 			return false, nil
@@ -418,9 +496,38 @@ func nativeSignatureHelp(s *Server, m Message) (bool, error) {
 	if best == nil {
 		return false, nil
 	}
-	fn := callSource(d.f, best)
+	// Unwrap an explicit generic instantiation: F[T](...),
+	// pkg.F[T, U](...). callSource only understands a bare Ident or
+	// SelectorExpr, so resolve the unwrapped call and keep the type
+	// arguments to substitute into the signature.
+	fun := best.Fun
+	var typeArgExprs []ast.Expr
+	switch x := fun.(type) {
+	case *ast.IndexExpr:
+		typeArgExprs = []ast.Expr{x.Index}
+		fun = x.X
+	case *ast.IndexListExpr:
+		typeArgExprs = x.Indices
+		fun = x.X
+	}
+	unwrapped := *best
+	unwrapped.Fun = fun
+	fn := callSource(d.f, &unwrapped)
 	if fn == nil {
 		return false, nil
+	}
+	subst := map[string]string{}
+	if len(typeArgExprs) > 0 && fn.Decl.Type.TypeParams != nil {
+		i := 0
+		for _, field := range fn.Decl.Type.TypeParams.List {
+			for _, name := range field.Names {
+				if i >= len(typeArgExprs) {
+					break
+				}
+				subst[name.Name] = renderTypeArg(typeArgExprs[i])
+				i++
+			}
+		}
 	}
 	// Declared parameters in order; the named group comes last.
 	plist := []sigParam{}
@@ -446,13 +553,107 @@ func nativeSignatureHelp(s *Server, m Message) (bool, error) {
 	for _, p := range plist {
 		paramsOut = append(paramsOut, map[string]any{"label": p.name})
 	}
-	sig := map[string]any{"label": sourceSignature(fn), "parameters": paramsOut}
+	sig := map[string]any{"label": nativeGenericSignature(fn, subst), "parameters": paramsOut}
 	result := map[string]any{
 		"signatures":      []any{sig},
 		"activeSignature": 0,
 		"activeParameter": active,
 	}
 	return true, s.replyResult(m, result)
+}
+
+// renderTypeArg renders one explicit type argument, e.g. int or []string.
+func renderTypeArg(x ast.Expr) string {
+	var b bytes.Buffer
+	printer.Fprint(&b, token.NewFileSet(), x)
+	return b.String()
+}
+
+// nativeSubstTypeParams replaces whole-word occurrences of the generic
+// type parameter names in a rendered type string with the call's
+// explicit type arguments.
+func nativeSubstTypeParams(rendered string, subst map[string]string) string {
+	if len(subst) == 0 {
+		return rendered
+	}
+	var b strings.Builder
+	i := 0
+	for i < len(rendered) {
+		r, n := utf8.DecodeRuneInString(rendered[i:])
+		if r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			j := i
+			for j < len(rendered) {
+				r2, n2 := utf8.DecodeRuneInString(rendered[j:])
+				if r2 == '_' || unicode.IsLetter(r2) || unicode.IsDigit(r2) {
+					j += n2
+				} else {
+					break
+				}
+			}
+			if rep, ok := subst[rendered[i:j]]; ok {
+				b.WriteString(rep)
+			} else {
+				b.WriteString(rendered[i:j])
+			}
+			i = j
+		} else {
+			b.WriteRune(r)
+			i += n
+		}
+	}
+	return b.String()
+}
+
+// nativeGenericSignature mirrors sourceSignature, but substitutes the
+// call's explicit type arguments for the declared type parameters, so
+// 取首[int] reports func 取首(xs []int) int instead of func 取首(xs []T) T.
+// Without type arguments it is exactly sourceSignature(fn).
+func nativeGenericSignature(fn *compiler.Function, subst map[string]string) string {
+	if len(subst) == 0 {
+		return sourceSignature(fn)
+	}
+	render := func(x any) string {
+		var b bytes.Buffer
+		printer.Fprint(&b, token.NewFileSet(), x)
+		return nativeSubstTypeParams(b.String(), subst)
+	}
+	ordinary, named := []string{}, []string{}
+	for _, field := range fn.Decl.Type.Params.List {
+		names := []string{}
+		for _, n := range field.Names {
+			names = append(names, n.Name)
+		}
+		part := strings.TrimSpace(strings.Join(names, ", ") + " " + render(field.Type))
+		value, optional := fn.File.Ext.Named[field]
+		if optional {
+			if value != nil {
+				part += " = " + render(value)
+			}
+			named = append(named, part)
+		} else {
+			ordinary = append(ordinary, part)
+		}
+	}
+	if len(named) > 0 {
+		ordinary = append(ordinary, "{"+strings.Join(named, ", ")+"}")
+	}
+	result := "func " + fn.Decl.Name.Name + "(" + strings.Join(ordinary, ", ") + ")"
+	if fn.Decl.Type.Results != nil {
+		parts := []string{}
+		for _, field := range fn.Decl.Type.Results.List {
+			names := []string{}
+			for _, n := range field.Names {
+				names = append(names, n.Name)
+			}
+			parts = append(parts, strings.TrimSpace(strings.Join(names, ", ")+" "+render(field.Type)))
+		}
+		if len(parts) == 1 && len(fn.Decl.Type.Results.List[0].Names) == 0 {
+			result += " " + parts[0]
+		} else {
+			result += " (" + strings.Join(parts, ", ") + ")"
+		}
+	}
+	return result
 }
 
 // nativeActiveParameter maps the cursor to a declared parameter index. A
