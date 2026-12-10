@@ -120,9 +120,8 @@ func terminatedLiteral(lit string) bool {
 }
 
 // importPathCompletions offers module package paths while the caret is inside
-// an import path string. gopls answers the same question, but only after a
-// full analysis and a backend round trip; the local list is instant, which is
-// what makes a wrong path visible before the user commits it.
+// an import path string. The local list is instant, which is what makes a
+// wrong path visible before the user commits it.
 func (s *Server) importPathCompletions(uri, source string, end int) *completionContext {
 	query, rng, ok := importStringAt(source, end)
 	if !ok {

@@ -3,8 +3,8 @@
 //
 // These work directly on the .goo analysis (AST + types.Info + Engine),
 // so positions are source positions and need no sourcemap round trip.
-// A handler returns false whenever it cannot answer, and the request
-// falls back to gopls.
+// A handler returns false whenever it cannot answer, and the request is
+// answered with the method-appropriate empty result.
 package lsp
 
 import (

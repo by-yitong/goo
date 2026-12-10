@@ -1,7 +1,7 @@
 // Native diagnostics: textDocument/diagnostic (pull) answered from the
 // latest analysis, the same diagnostics the push path publishes.
-// .go documents fall back to gopls; a document with no analysis yet
-// falls back too.
+// A document with no analysis yet declines and is answered with an
+// empty list.
 package lsp
 
 import (

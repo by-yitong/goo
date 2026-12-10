@@ -1,18 +1,18 @@
 // Native textDocument/codeAction: organize imports and add-missing-import
 // quickfix, computed directly on .goo source positions.
 //
-// Only two actions are implemented (the first batch); anything else falls
-// back to gopls because the handler returns false when it has no action to
-// offer. All edits are in .goo source coordinates and only touch the
-// file's own import declarations, never lowering's synthetic control flow
-// (the same rule as imports.go's unsafeEdits: an edit outside the editable
-// import range is not produced at all).
+// Only two actions are implemented (the first batch); anything else is
+// answered with an empty list. All edits are in .goo source coordinates
+// and only touch the file's own import declarations, never lowering's
+// synthetic control flow: an edit outside the editable import range is
+// not produced at all.
 package lsp
 
 import (
 	"context"
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/scanner"
 	"go/token"
 	"os"
@@ -63,8 +63,8 @@ func handleNativeCodeAction(s *Server, m Message) (bool, error) {
 		actions = append(actions, missingImportActions(f, source, uri, diags)...)
 	}
 	if len(actions) == 0 {
-		// Nothing to offer natively: let gopls answer (it may have
-		// refactorings and quickfixes this handler does not know).
+		// Nothing to offer: the request declines and is answered with
+		// an empty list.
 		return false, nil
 	}
 	return true, s.replyResult(m, actions)
@@ -301,8 +301,7 @@ func pathBase(path string) string {
 // Comments inside the block travel with their spec (doc above, trailing
 // on the same line) or stay at the end of the block; a comment attached
 // to a removed spec goes away with it, like goimports.
-func organizeImportEdits(f *compiler.File, source string) []any {
-	a, fs, _ := syntaxImports(source)
+func organizeImportEdits(f *compiler.File, source string) []any {	a, fs, _ := syntaxImports(source)
 	if a == nil {
 		return nil
 	}
@@ -782,4 +781,12 @@ func isInternalPath(path string) bool {
 		}
 	}
 	return false
+}
+
+// syntaxImports parses just the import declarations of a source file
+// (with comments, so organize-imports can keep them).
+func syntaxImports(source string) (*ast.File, *token.FileSet, error) {
+	fs := token.NewFileSet()
+	a, err := parser.ParseFile(fs, "source.goo", source, parser.ImportsOnly|parser.ParseComments)
+	return a, fs, err
 }

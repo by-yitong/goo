@@ -14,9 +14,6 @@ import (
 
 func (s *Server) originalNames(value string) string {
 	names := map[string]string{}
-	for generated, original := range s.RenameNames {
-		names[generated] = original
-	}
 	for _, out := range s.Outputs {
 		for _, fn := range out.File.Engine.Functions {
 			if _, ok := fn.File.Ext.Public[fn.Decl]; ok {
@@ -84,11 +81,9 @@ func (s *Server) publishSyntaxDiagnostics(result *compiler.Result) {
 
 // diagnosticsFor returns the diagnostics for one open document: format
 // diagnostics (cached per document version) + lowering diagnostics, and
-// (native mode only) the type errors from the direct check parsed out of
-// Result.Errors. Entries are deduplicated by start position + message,
-// so an error reported both as a lowering diagnostic and as a type error
-// shows up once. In gopls mode the type errors stay off: gopls's
-// mapped-back diagnostics would duplicate them.
+// the type errors from the direct check parsed out of Result.Errors.
+// Entries are deduplicated by start position + message, so an error
+// reported both as a lowering diagnostic and as a type error shows up once.
 func (s *Server) diagnosticsFor(uri string, errs []error) []any {
 	source := s.Documents[Path(uri)]
 	formatDiags, ok := s.DiagFormat[uri]
@@ -107,7 +102,8 @@ func (s *Server) diagnosticsFor(uri string, errs []error) []any {
 		s.DiagFormat[uri] = formatDiags
 	}
 	diagnostics := append([]any{}, formatDiags...)
-	// gopls supplies type diagnostics; Goo supplies parser and lowering diagnostics.
+	// Type diagnostics come from the direct check; Goo supplies parser
+	// and lowering diagnostics.
 	if out := s.output(uri); out != nil {
 		for _, e := range out.File.Errors {
 			msg := e.Error()
@@ -119,7 +115,7 @@ func (s *Server) diagnosticsFor(uri string, errs []error) []any {
 			diagnostics = append(diagnostics, map[string]any{"range": rng, "severity": 1, "source": "goo", "message": msg})
 		}
 	}
-	if s.Native && strings.HasSuffix(uri, ".goo") {
+	if strings.HasSuffix(uri, ".goo") {
 		for _, e := range errs {
 			// Lowering diagnostics are already published via File.Errors
 			// above; only type errors live here as plain strings.
@@ -240,100 +236,4 @@ func diagnosticRange(source string, offset int) sourcemap.Range {
 		}
 	}
 	return sourcemap.Range{Start: sourcemap.At(source, start), End: sourcemap.At(source, end)}
-}
-func (s *Server) mapSemanticTokens(result map[string]any, out *compiler.Output) {
-	if out == nil {
-		return
-	}
-	data, _ := result["data"].([]any)
-	type semantic struct{ line, char, length, kind, mods int }
-	tokens := []semantic{}
-	line, col := 0, 0
-	for i := 0; i+4 < len(data); i += 5 {
-		dl, dc := integer(data[i]), integer(data[i+1])
-		line += dl
-		if dl == 0 {
-			col += dc
-		} else {
-			col = dc
-		}
-		start := sourcemap.Offset(out.Generated, sourcemap.Position{Line: line, Character: col})
-		end := sourcemap.Offset(out.Generated, sourcemap.Position{Line: line, Character: col + integer(data[i+2])})
-		for start < end && (start >= len(out.Map.Exact) || !out.Map.Exact[start]) {
-			start++
-		}
-		if start == end {
-			continue
-		}
-		for end > start && !out.Map.Exact[end-1] {
-			end--
-		}
-		r := sourcemap.Range{Start: sourcemap.At(out.Generated, start), End: sourcemap.At(out.Generated, end)}
-		if !out.Map.Editable(r) {
-			continue
-		}
-		mapped := out.Map.OriginalRange(r)
-		if mapped.Start.Line != mapped.End.Line || mapped.End.Character <= mapped.Start.Character {
-			continue
-		}
-		tokens = append(tokens, semantic{mapped.Start.Line, mapped.Start.Character, mapped.End.Character - mapped.Start.Character, integer(data[i+3]), integer(data[i+4])})
-	}
-	sort.Slice(tokens, func(i, j int) bool {
-		if tokens[i].line != tokens[j].line {
-			return tokens[i].line < tokens[j].line
-		}
-		return tokens[i].char < tokens[j].char
-	})
-	mapped := []int{}
-	line, col = 0, 0
-	for _, t := range tokens {
-		dl := t.line - line
-		dc := t.char
-		if dl == 0 {
-			dc -= col
-		}
-		if dc < 0 {
-			continue
-		}
-		mapped = append(mapped, dl, dc, t.length, t.kind, t.mods)
-		line, col = t.line, t.char
-	}
-	result["data"] = mapped
-	delete(result, "resultId")
-}
-
-func editablePublicRange(out *compiler.Output, r sourcemap.Range) bool {
-	if out.Map.Editable(r) || sameSourceRange(out, r) {
-		return true
-	}
-	a, b := sourcemap.Offset(out.Generated, r.Start), sourcemap.Offset(out.Generated, r.End)
-	if a+4 <= b && strings.HasPrefix(out.Generated[a:b], "Goo_") {
-		r.Start = sourcemap.At(out.Generated, a+4)
-		return out.Map.Editable(r)
-	}
-	return false
-}
-
-func (s *Server) recordResolveURIs(value any, uri string) {
-	switch v := value.(type) {
-	case []any:
-		for _, child := range v {
-			s.recordResolveURIs(child, uri)
-		}
-	case map[string]any:
-		if data, ok := v["data"]; ok && uri != "" {
-			// Resolve entries are only needed for completion items the
-			// client is showing right now; bound the map so a long session
-			// does not accumulate stale entries forever.
-			if len(s.ResolveURIs) > 1024 {
-				s.ResolveURIs = map[string]string{}
-			}
-			s.ResolveURIs[idKey(data)] = uri
-		}
-		for key, child := range v {
-			if key != "data" {
-				s.recordResolveURIs(child, uri)
-			}
-		}
-	}
 }

@@ -3,18 +3,22 @@
 // All four are answered from a whole-module reference index built over the
 // checked types.Info of every .goo file (Defs/Uses/Selections) plus the
 // module's .go files. The .go scan exists only to detect references the
-// native path must not touch: a rename that also lives in a .go file falls
-// back to gopls, where the generated Goo_ name is renamed consistently.
-// Positions in the index are .goo source positions: lowering renames
-// identifiers in place, so a checked ident's position still points at the
-// identifier as spelled in the source; the range is always re-derived from
-// the source text, never from the (generated) identifier length.
+// native path must not touch: a rename that also lives in a .go file, or
+// on a lowering-synthesised node, fails with an error instead of writing
+// an edit the server cannot keep consistent. Positions in the index are
+// .goo source positions: lowering renames identifiers in place, so a
+// checked ident's position still points at the identifier as spelled in
+// the source; the range is always re-derived from the source text, never
+// from the (generated) identifier length.
 //
-// A handler returns false whenever it cannot answer, and the request falls
-// back to gopls.
+// A handler returns false whenever it cannot answer, and the request is
+// answered with the method-appropriate empty result (references: empty
+// list). Rename is the exception: it has no empty result, so its
+// cannot-answer cases return an error instead.
 package lsp
 
 import (
+	"fmt"
 	"go/ast"
 	"go/build"
 	"go/parser"
@@ -134,7 +138,7 @@ func buildRefIndex(outputs map[string]*compiler.Output) *refIndex {
 	}
 	// .go files: only the goOcc signal matters. A declaration in a .go
 	// file, or any use of a .goo symbol from .go code, forces a rename
-	// (and only a rename) back to gopls.
+	// (and only a rename) to fail with an error.
 	if engine != nil {
 		goNames := make([]string, 0, len(engine.CheckedFiles))
 		for name := range engine.CheckedFiles {
@@ -194,8 +198,8 @@ func scanRefFile(idx *refIndex, f *compiler.File, uri string, isGo bool) {
 		if isGo {
 			idx.goOcc[c.obj] = true
 			// A .go occurrence is a real source position (the generated
-			// Goo_ spelling), so references can return it; rename still
-			// falls back to gopls whenever goOcc is set.
+			// Goo_ spelling), so references can return it; rename fails
+			// whenever goOcc is set.
 			if rng, name, ok := sourceIdentRange(f, c.id.Pos()); ok {
 				idx.goByObj[c.obj] = append(idx.goByObj[c.obj], refOcc{uri: uri, rng: rng, name: name, decl: c.decl})
 			}
@@ -254,9 +258,8 @@ func sourceIdentRange(f *compiler.File, pos token.Pos) (sourcemap.Range, string,
 }
 
 // objectAtCursor resolves the identifier under the cursor to its checked
-// object, the same way the gopls rename path does (Engine.Objects is keyed
-// by file name + source offset). The cursor may sit just past the end of
-// the identifier.
+// object (Engine.Objects is keyed by file name + source offset). The
+// cursor may sit just past the end of the identifier.
 func (s *Server) objectAtCursor(uri string, pos sourcemap.Position) (types.Object, *compiler.File) {
 	f := s.completionFile(uri)
 	if f == nil || f.Info == nil || f.Engine == nil || f.Token == nil {
@@ -314,8 +317,8 @@ func nativeReferences(s *Server, m Message) (bool, error) {
 			includeDecl = v
 		}
 	}
-	// Deterministic order: the declaration first (as gopls reports it),
-	// then every other occurrence by file and position, .goo and .go alike.
+	// Deterministic order: the declaration first, then every other
+	// occurrence by file and position, .goo and .go alike.
 	sort.Slice(occs, func(i, j int) bool {
 		if occs[i].decl != occs[j].decl {
 			return occs[i].decl
@@ -344,29 +347,33 @@ func nativeRename(s *Server, m Message) (bool, error) {
 	uri := text(obj(params["textDocument"])["uri"])
 	newName := text(params["newName"])
 	if !validGoIdent(newName) {
-		return false, nil
+		return false, fmt.Errorf("not a valid identifier: %q", newName)
 	}
 	pos := decodePosition(params["position"])
 	target, _ := s.objectAtCursor(uri, pos)
 	if target == nil {
-		return false, nil
+		return false, fmt.Errorf("no symbol at this position")
 	}
 	switch target.(type) {
 	case *types.PkgName:
 		// Renaming a package is not a symbol rename.
-		return false, nil
+		return false, fmt.Errorf("cannot rename a package")
 	}
 	idx := s.refIndex()
 	// Any occurrence in a .go file, or any occurrence on a lowering
-	// synthesised node, must go through gopls: the .go side needs the
+	// synthesised node, cannot be renamed: the .go side needs the
 	// generated Goo_ name, and a synthesised node has no source
-	// identifier to edit.
-	if idx.goOcc[target] || idx.synthetic[target] {
-		return false, nil
+	// identifier to edit. There is no backend left that could rename
+	// the Go side, so this fails instead of renaming half the uses.
+	if idx.goOcc[target] {
+		return false, fmt.Errorf("cannot rename: symbol is also referenced from .go files")
+	}
+	if idx.synthetic[target] {
+		return false, fmt.Errorf("cannot rename: symbol has generated occurrences with no source identifier")
 	}
 	occs := idx.byObj[target]
 	if len(occs) == 0 {
-		return false, nil
+		return false, fmt.Errorf("symbol has no occurrences in this module")
 	}
 	hasDecl := false
 	for _, o := range occs {
@@ -378,7 +385,7 @@ func nativeRename(s *Server, m Message) (bool, error) {
 	if !hasDecl {
 		// Declared outside the module (stdlib, runtime): nothing in
 		// .goo owns this symbol.
-		return false, nil
+		return false, fmt.Errorf("cannot rename a symbol declared outside this module")
 	}
 	byFile := map[string][]refOcc{}
 	for _, o := range occs {
@@ -515,7 +522,7 @@ func nativeWorkspaceSymbol(s *Server, m Message) (bool, error) {
 						// Struct fields and interface methods are
 						// symbols of the type, not of the package:
 						// they are searchable with the type as
-						// container, like gopls reports them.
+						// container.
 						typeName := name
 						fieldRange := func(field *ast.Field, fallback sourcemap.Range) sourcemap.Range {
 							return declRange(f, field.Pos(), field.End(), fallback)
@@ -796,7 +803,7 @@ func stdlibDeclItem(fn *types.Func) (map[string]any, bool) {
 }
 
 // builtinItem builds a CallHierarchyItem for a builtin from
-// $GOROOT/src/builtin/builtin.go, the same file gopls points at.
+// $GOROOT/src/builtin/builtin.go.
 func builtinItem(b *types.Builtin) (map[string]any, bool) {
 	path := filepath.Join(runtime.GOROOT(), "src", "builtin", "builtin.go")
 	src, err := os.ReadFile(path)
@@ -825,7 +832,8 @@ func builtinItem(b *types.Builtin) (map[string]any, bool) {
 // object: a .goo declaration first, then a module .go declaration, then a
 // stdlib declaration, then a builtin. The item is registered in the
 // refIndex so hierarchyTarget can resolve it back later. A third-party
-// dependency has no source on hand and is left for gopls.
+// dependency has no source on hand and is not resolvable, so the
+// request declines.
 func (s *Server) hierarchyItemForObject(obj types.Object) (map[string]any, bool) {
 	idx := s.refIndex()
 	register := func(item map[string]any) (map[string]any, bool) {
@@ -1036,8 +1044,8 @@ func enclosingFuncDecl(f *compiler.File, pos token.Pos) *ast.FuncDecl {
 // function object. Items the native side built are found in the
 // per-analysis registry; .goo items also resolve through the cursor, and
 // builtin items through the universe lookup (the same object the type
-// checker hands out). Anything else declines so the request falls back
-// to gopls.
+// checker hands out). Anything else declines, and the request is
+// answered with the empty result.
 func (s *Server) hierarchyTarget(item map[string]any) (types.Object, bool) {
 	uri := text(item["uri"])
 	sel := decodeRange(item["selectionRange"])

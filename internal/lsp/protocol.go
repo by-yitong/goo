@@ -1,4 +1,5 @@
-// Package lsp adapts Goo documents to the official gopls language server.
+// Package lsp is the native language server for Goo documents: it answers
+// LSP requests from the goo analysis directly, in .goo source coordinates.
 package lsp
 
 import (

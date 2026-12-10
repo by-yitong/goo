@@ -1,6 +1,5 @@
 // Native document symbols: computed straight from the .goo AST plus
-// Ext.Public, instead of asking gopls and then fixing the ranges up
-// (symbols.go mapDocumentSymbols). A range starts at the pub keyword
+// Ext.Public. A range starts at the pub keyword
 // when the declaration is public; struct/interface children are the
 // fields and methods, methods nested under their receiver type.
 package lsp
@@ -140,7 +139,7 @@ func nativeDocumentSymbol(s *Server, m Message) (bool, error) {
 	return true, err
 }
 
-// typeKind mirrors what gopls reports for a named type: struct, interface,
+// typeKind mirrors the LSP kind for a named type: struct, interface,
 // anything else a class.
 func typeKind(t ast.Expr) int {
 	switch t.(type) {

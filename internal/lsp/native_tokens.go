@@ -343,7 +343,7 @@ func (c *semClassifier) ident(off int) semTokenClass {
 	return semTokenClass{semVariable, 0}
 }
 
-// objectClass follows gopls' semtok classification: package names are
+// objectClass follows the usual semtok classification: package names are
 // namespaces, type names are types (type parameters aside), functions
 // with a receiver are methods, vars split by kind, constants and nil
 // are readonly variables.
@@ -409,7 +409,7 @@ func classifyToken(cl *semClassifier, tok token.Token, lit string, off int) (typ
 	case tok == token.STRING:
 		return semString, 0, true
 	case tok == token.CHAR:
-		// Like gopls, rune literals are coloured as numbers.
+		// Rune literals are coloured as numbers.
 		return semNumber, 0, true
 	case tok == token.INT || tok == token.FLOAT || tok == token.IMAG:
 		return semNumber, 0, true
@@ -672,7 +672,7 @@ func receiverTypeName(t types.Type) string {
 }
 
 // addCallParamHints emits "name:" before each positional argument,
-// like gopls' parameterNames. Arguments already written by name
+// like the standard parameterNames inlay hints. Arguments already written by name
 // (KeyValueExpr) are skipped, as is an argument that is just the
 // parameter's own name.
 func addCallParamHints(f *compiler.File, tf *token.File, c *ast.CallExpr, add func(off int, label string, kind int, padLeft, padRight bool)) {

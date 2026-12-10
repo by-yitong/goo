@@ -1,20 +1,15 @@
 // Native LSP dispatch layer.
 //
-// The native backend answers LSP requests from the goo analysis directly
-// (positions and URIs are .goo source positions), instead of forwarding
-// them to gopls and mapping the results back. The gopls backend stays as
-// the fallback and as the backend for .go files.
-//
-// Backend selection is per server: GOO_LSP_BACKEND=gopls|native (default
-// native; GOO_LSP_BACKEND=gopls opts back into the gopls proxy). GOO_LSP_NATIVE_METHODS optionally lists the methods answered
-// natively, comma-separated; unset means every registered native handler.
-// A native handler that returns false (or an error) falls back to gopls,
-// so a half-migrated method never breaks the editor: it just costs one
-// gopls round trip.
+// The native backend is the only backend: it answers LSP requests from
+// the goo analysis directly (positions and URIs are .goo source
+// positions). There is no proxy behind it, so a handler that fails
+// reports an error instead of falling back, and a handler that declines
+// (nothing at the cursor, no action to offer) gets the method-appropriate
+// empty result from handle(). Plain .go files are never handled here:
+// the extension routes them to the Go extension.
 package lsp
 
 import (
-	"os"
 	"strings"
 )
 
@@ -35,10 +30,11 @@ var semanticTokenModifiers = []string{
 
 // m carries source (.goo) positions and URIs. The handler must write its
 // reply to s.Client itself and return true when it did. Returning false
-// (or an error) falls back to the gopls backend. Handlers run with s.mu
-// held, like the rest of handle(); they must not call s.handle or block
-// waiting for an analysis (handle() already queued the request until the
-// analysis is fresh).
+// with a nil error declines: handle() answers with the method-appropriate
+// empty result. Returning false with a non-nil error fails: handle()
+// answers with that error. Handlers run with s.mu held, like the rest of
+// handle(); they must not call s.handle or block waiting for an analysis
+// (handle() already queued the request until the analysis is fresh).
 type nativeHandler func(s *Server, m Message) (bool, error)
 
 var nativeHandlers = map[string]nativeHandler{}
@@ -50,54 +46,18 @@ func registerNative(method string, h nativeHandler) {
 	nativeHandlers[method] = h
 }
 
-// nativeMethods returns the set of methods answered natively, or nil for
-// every registered handler. The server field wins over the environment so
-// tests can flip a server without touching process-global state.
-func (s *Server) nativeMethods() map[string]bool {
-	if s.NativeMethods != nil {
-		return s.NativeMethods
-	}
-	allow := os.Getenv("GOO_LSP_NATIVE_METHODS")
-	if allow == "" {
-		return nil
-	}
-	methods := map[string]bool{}
-	for _, m := range strings.Split(allow, ",") {
-		if m = strings.TrimSpace(m); m != "" {
-			methods[m] = true
-		}
-	}
-	return methods
-}
-
-func (s *Server) nativeEnabled(method string) bool {
-	if !s.Native {
-		return false
-	}
-	if methods := s.nativeMethods(); methods != nil && !methods[method] {
-		return false
-	}
-	return true
-}
-
 // tryNative dispatches a request to its native handler when one is
-// registered and enabled. It reports whether the request was answered
-// natively; anything else falls through to the gopls backend. .go files
-// always stay on gopls (decision: no downgrade for plain Go).
-func (s *Server) tryNative(m Message, method, uri string) bool {
+// registered. It reports whether the request was answered and, when a
+// handler fails, the error. .go files are never handled natively.
+func (s *Server) tryNative(m Message, method, uri string) (bool, error) {
 	h, ok := nativeHandlers[method]
-	if !ok || !s.nativeEnabled(method) {
-		return false
+	if !ok {
+		return false, nil
 	}
 	if uri != "" && !strings.HasSuffix(uri, ".goo") {
-		return false
+		return false, nil
 	}
-	handled, err := h(s, m)
-	if err != nil {
-		s.Log.Printf("native %s failed, falling back to gopls: %v", method, err)
-		return false
-	}
-	return handled
+	return h(s, m)
 }
 
 func (s *Server) replyResult(m Message, result any) error {
@@ -105,8 +65,7 @@ func (s *Server) replyResult(m Message, result any) error {
 }
 
 // nativeCapabilities advertises exactly what the registered native handlers
-// implement. Used when gopls is unavailable (native-only mode); while gopls
-// still runs as fallback its capabilities are advertised instead.
+// implement. This is the server's only capability table.
 func (s *Server) nativeCapabilities() map[string]any {
 	caps := map[string]any{"documentFormattingProvider": true}
 	for method := range nativeHandlers {

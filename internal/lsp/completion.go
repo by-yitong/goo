@@ -252,8 +252,8 @@ func mergeCompletion(result any, ctx *completionContext) any {
 	} else {
 		list, _ = result.([]any)
 	}
-	// Pinyin matches need the source replacement range: gopls may offer the
-	// same Chinese label with an empty range at the generated caret.
+	// Pinyin matches need the source replacement range: keep the local
+	// item when it carries the query's replacement range.
 	pinyin := map[string]any{}
 	for _, item := range ctx.Items {
 		label := text(obj(item)["label"])

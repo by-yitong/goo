@@ -1,10 +1,8 @@
 // Native completion: answers textDocument/completion and
-// completionItem/resolve straight from the goo analysis, with no gopls
-// round trip. The item list is the same local list the gopls path merges
-// in (s.sourceCompletions: checked scopes, package members, named
-// arguments, pinyin, keywords, universe, local packages, import paths);
-// resolve enriches an item from Engine.Functions and the AST instead of
-// asking gopls to resolve its own data.
+// completionItem/resolve straight from the goo analysis. The item list is
+// the local list (s.sourceCompletions: checked scopes, package members,
+// named arguments, pinyin, keywords, universe, local packages, import
+// paths); resolve enriches an item from Engine.Functions and the AST.
 package lsp
 
 import (
@@ -28,7 +26,7 @@ func nativeCompletion(s *Server, m Message) (bool, error) {
 		return false, nil
 	}
 	// The source list can repeat a label (checked members plus the
-	// package-member fallback); keep the first, like mergeCompletion.
+	// package-member fallback); keep the first.
 	seen := map[string]bool{}
 	items := []any{}
 	for _, v := range ctx.Items {

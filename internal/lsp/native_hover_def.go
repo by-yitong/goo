@@ -6,7 +6,7 @@
 // declaration is located in the .goo/.go source file that owns it. Go
 // package symbols (stdlib and third-party) fall back to a go list +
 // go/parser directory index in the shape of zgo's gopkg.go. A request
-// that resolves to nothing declines (returns false) so the gopls backend
+// that resolves to nothing declines (returns false) so the request is
 // answers instead; a resolved object with no implementations answers
 // with an empty list.
 package lsp
@@ -389,7 +389,7 @@ func (s *Server) objectLocation(f *compiler.File, obj types.Object, recvType str
 		// A jsonrt symbol (Json, its methods, Parse, ...): the checked
 		// declaration sits in the virtual goo_runtime_gen.go, which the
 		// client cannot open. Answer from the jsonrt source directly,
-		// at the goo-builtin:/json.go location gopls maps to.
+		// at the goo-builtin:/json.go location.
 		return s.goSymbolLocation(f, obj, recvType)
 	}
 	if cf := fileContaining(s.nativeFiles(), f.Fset, obj.Pos()); cf != nil {
@@ -793,7 +793,7 @@ func nativeDefinition(s *Server, m Message) (bool, error) {
 			loc["originSelectionRange"] = sourceRange(source, start, end)
 			return true, s.replyResult(m, loc)
 		}
-		return false, nil // no GOROOT to read builtins from; gopls knows the way
+		return false, nil // no GOROOT to read builtins from
 	}
 	loc, ok := s.objectLocation(f, obj, selectorRecvType(f, id))
 	if !ok {
@@ -914,10 +914,9 @@ func nativeImplementation(s *Server, m Message) (bool, error) {
 // candidate. Standard-library packages the module does NOT import are
 // out of scope: there is no global index to enumerate them, and scanning
 // all of stdlib per request (go list std + parse and type-check every
-// package) would cost seconds and a large index for a single request,
-// which is exactly what gopls maintains persistently. A request whose
-// answer is stdlib-wide therefore returns the module + imported-packages
-// subset; that is the accepted, documented difference from gopls.
+// package) would cost seconds and a large index for a single request.
+// A request whose answer is stdlib-wide therefore returns the module +
+// imported-packages subset; that is the accepted, documented limitation.
 func (s *Server) implementations(f *compiler.File, obj types.Object) ([]any, bool) {
 	namedTypes := s.moduleNamedTypes()
 	seenNamed := map[*types.Named]bool{}
@@ -1428,7 +1427,7 @@ var jsonrtCached *goPackage
 // directory: exported top-level names, methods and fields, with doc
 // comments and positions in json.go coordinates. The runtime file only
 // exists as a virtual generated file, so this index — read straight from
-// the embedded source, never through gopls — is what hover, definition
+// the embedded source — is what hover, definition
 // and implementation use for Json, its methods and the runtime helpers.
 // Positions are in json.go coordinates; locations built from them use
 // the goo-builtin:/json.go URI.
@@ -1492,8 +1491,7 @@ func (s *Server) goSymbolFor(f *compiler.File, obj types.Object, recvType string
 }
 
 // goSymbolLocation jumps a Go object to its declaration in Go source.
-// A runtime symbol lands on goo-builtin:/json.go (the location gopls
-// maps the virtual generated file to), with json.go coordinates.
+// A runtime symbol lands on goo-builtin:/json.go, with json.go coordinates.
 func (s *Server) goSymbolLocation(f *compiler.File, obj types.Object, recvType string) (map[string]any, bool) {
 	gs := s.goSymbolFor(f, obj, recvType)
 	if gs == nil {
