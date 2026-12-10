@@ -648,6 +648,12 @@ func isWithinDir(path, root string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
+// sameDir reports whether two directory paths name the same directory
+// (after cleaning; no symlink resolution, matching isWithinDir).
+func sameDir(a, b string) bool {
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
 // matchGooBuildTags evaluates the leading //go:build lines of a .goo
 // source (the generated file carries them, so `go list` applies them).
 // A file with no build lines, or with satisfied constraints, is included.

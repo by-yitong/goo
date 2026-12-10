@@ -19,11 +19,30 @@
 // A non-test importer sees the base variant; a test variant of package P
 // importing P sees the augmented variant, exactly like go/packages.
 //
-// Known gaps vs packages.Load (see the report): cgo packages are checked
-// with FakeImportC, so C types degrade to invalid instead of the
-// cgo-generated declarations; import cycles report "could not import"
-// instead of "import cycle not allowed"; a main_test file importing its own
-// main package is accepted here but rejected by go list.
+// Known gaps vs packages.Load (see the report), pinned by the round-2
+// contrast tests in native_round2_test.go:
+//   - cgo packages are checked with FakeImportC, so C types degrade to
+//     invalid instead of the cgo-generated declarations, and the
+//     cgo-generated scope entries (_Ctype_*, _Cgo_*) are absent.
+//   - import cycles report "could not import X (import cycle not
+//     allowed)" at the import that closes the cycle in check order,
+//     where packages.Load reports "could not import Y (import cycle:
+//     [stack])" at the import go/packages' DFS blames, plus a ListError.
+//   - packages.Load also reports an aggregated `go list -export`
+//     ListError ("-: # pkg" plus the same type errors at generated
+//     positions) for ill-typed packages; the native path reports only
+//     the individual type errors at .goo positions.
+//   - a NoPos type error (synthetic lowered node) falls back to the
+//     package clause of the first file here, where packages.Load
+//     reports it positionless ("-: msg").
+//   - a cross-module .goo dependency's symbols are visible in the
+//     native dep scope (local replace targets are checked as local
+//     packages) but invisible to callers in both paths, because
+//     lowering does not rewrite selectors for external packages.
+// A main package imported from another directory IS rejected here, like
+// `go list` ("import %q is a program, not an importable package"); the
+// same-directory import (external test package, test main) stays
+// allowed, like go list.
 package compiler
 
 import (
@@ -606,6 +625,14 @@ func (imp *nativeImporter) Import(path string) (*types.Package, error) {
 	dir := imp.checker.loader.Resolve(path, imp.fromDir)
 	if dir == "" {
 		return nil, fmt.Errorf("could not import %s", path)
+	}
+	// A main package is not importable from another directory, mirroring
+	// `go list` ("import %q is a program, not an importable package").
+	// The same directory is exempt, exactly like go list's
+	// parent.Dir != p.Dir rule: the external test package and the test
+	// main both import the tested package from its own directory.
+	if imp.checker.loader.Dir(dir).Name == "main" && !sameDir(dir, imp.fromDir) {
+		return nil, fmt.Errorf("import %q is a program, not an importable package", path)
 	}
 	if isWithinDir(dir, imp.checker.loader.Root()) {
 		variant := variantBase
