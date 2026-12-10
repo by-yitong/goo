@@ -29,7 +29,7 @@ exports.run = async () => {
   const uri = name => vscode.Uri.file(path.join(project, name));
   let doc = await vscode.workspace.openTextDocument(uri('main.goo'));
   await vscode.window.showTextDocument(doc);
-  for (const language of ['goo', 'goo-go']) {
+  for (const language of ['goo']) {
    const words = ['package', 'func', 'string', 'return', '绘制线条', 'huizhixiantiao', 'hzxt', '变量_2', 'x变量'];
    const sample = await vscode.workspace.openTextDocument({ language, content: words.join('\n') });
    for (let line = 0; line < words.length; line++) {
@@ -75,21 +75,22 @@ exports.run = async () => {
   }, 'Document symbols unavailable');
   record('Document symbols');
 
-  for (const file of ['main.goo', 'caller.go']) {
-   doc = await vscode.workspace.openTextDocument(uri(file));
-   await vscode.window.showTextDocument(doc);
-   await eventually(async () => assert.equal(doc.languageId, file.endsWith('.goo') ? 'goo' : 'goo-go'), 'Go document was not routed to Goo');
-   await completion('package main\nimport "basic/utils"\nfunc caller(){utils.', '获取数据', result => {
-    assert.ok(!labels(result).includes('私有函数'));
-    const item = result.items.find(item => item.label === '获取数据');
-    assert.equal(item.textEdit?.newText || item.insertText, file.endsWith('.goo') ? '获取数据' : 'Goo_获取数据');
-   });
-   await completion('package main\nimport "basic/utils"\nfunc caller(){utils.hqsj', '获取数据');
-   await completion('package main\nfunc caller(){utils.', '获取数据', result => {
-    assert.ok(result.items.find(item => item.label === '获取数据').additionalTextEdits?.length);
-   });
-   record(file + ' package members, pinyin, visibility and auto import');
-  }
+  // .go files are no longer routed to the goo client (B plan): they keep
+  // languageId 'go' and are served by the Go extension's own gopls, so
+  // only .goo documents are exercised here.
+  doc = await vscode.workspace.openTextDocument(uri('main.goo'));
+  await vscode.window.showTextDocument(doc);
+  await eventually(async () => assert.equal(doc.languageId, 'goo'), 'Goo document was not routed to Goo');
+  await completion('package main\nimport "basic/utils"\nfunc caller(){utils.', '获取数据', result => {
+   assert.ok(!labels(result).includes('私有函数'));
+   const item = result.items.find(item => item.label === '获取数据');
+   assert.equal(item.textEdit?.newText || item.insertText, '获取数据');
+  });
+  await completion('package main\nimport "basic/utils"\nfunc caller(){utils.hqsj', '获取数据');
+  await completion('package main\nfunc caller(){utils.', '获取数据', result => {
+   assert.ok(result.items.find(item => item.label === '获取数据').additionalTextEdits?.length);
+  });
+  record('main.goo package members, pinyin, visibility and auto import');
   // Exercise the editor's suggestion widget, including its replacement word range.
   doc = await vscode.workspace.openTextDocument(uri('main.goo'));
   const editor = await vscode.window.showTextDocument(doc);

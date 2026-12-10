@@ -11,7 +11,6 @@ async function main() {
  await fs.mkdir(path.join(project, 'utils'), { recursive: true });
  await fs.writeFile(path.join(project, 'go.mod'), 'module basic\n\ngo 1.27\n');
  await fs.writeFile(path.join(project, 'main.goo'), 'package main\nfunc main(){}\n');
- await fs.writeFile(path.join(project, 'caller.go'), 'package main\nfunc goCaller(){}\n');
  await fs.writeFile(path.join(project, 'utils', 'utils.goo'), 'package utils\npub func 获取数据() string { return "ok" }\nfunc 私有函数(){}\n');
  const reportFile = path.join(temp, 'report.json');
  const env = { ...process.env, GOO_EDITOR_TEST_REPORT: reportFile };
