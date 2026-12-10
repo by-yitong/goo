@@ -9,7 +9,7 @@ import (
 	"goo/internal/sourcemap"
 )
 
-const nativeCompletionMain = "package main\n\nimport \"example.com/native/utils\"\n\n// 画一条线。\npub func 绘制线条(x int, y int, {宽度 int = 1, 颜色 string = \"black\"}) {}\n\nfunc 问候() string { return \"hello\" }\n\nfunc main() {\n\tprintln(问候())\n\tutils.获取数据()\n\t_ = 问\n\t_ = hzxt\n\t绘制线条(1, 2, 宽)\n\t_ = utils.获\n}\n"
+const nativeCompletionMain = "package main\n\nimport \"example.com/native/utils\"\n\n// 画一条线。\npub func 绘制线条(x int, y int, {宽度 int = 1, 颜色 string = \"black\"}) {}\n\nfunc 问候() string { return \"hello\" }\n\ntype Result struct { 名称 string; 代码 int }\n\nfunc main() {\n\tprintln(问候())\n\tutils.获取数据()\n\t_ = 问\n\t_ = hzxt\n\t绘制线条(1, 2, 宽)\n\t_ = utils.获\n\t_ = Result{名}\n\t_ = Result{}\n\t_ = &Result{}\n}\n"
 
 const nativeCompletionUtils = "package utils\n\n// 取远端数据。\npub func 获取数据() string { return \"ok\" }\n\npub func 绘制线条() {}\n"
 
@@ -94,6 +94,41 @@ func TestNativeCompletion(t *testing.T) {
 	n = completionAt(t, c, 13, mainURI, src, strings.Index(src, "_ = utils.获")+len("_ = utils.获"))
 	if _, ok := completionLabels(n)["获取数据"]; !ok {
 		t.Fatalf("native cross-package completion lost 获取数据: %#v", n)
+	}
+
+	// Struct literal fields: Result{名 -> 名称, inserted as `名称: `.
+	n = completionAt(t, c, 15, mainURI, src, strings.Index(src, "Result{名")+len("Result{名"))
+	item, ok = completionLabels(n)["名称"]
+	if !ok {
+		t.Fatalf("native struct-literal completion lost 名称: %#v", n)
+	}
+	if got := text(obj(obj(item)["textEdit"])["newText"]); got != "名称: " {
+		t.Fatalf("native struct-literal insertion: %q", got)
+	}
+	if integer(item["kind"]) != 5 {
+		t.Fatalf("native struct-literal kind: %#v", item)
+	}
+	if got := text(item["detail"]); got != "string" {
+		t.Fatalf("native struct-literal detail: %q", got)
+	}
+	if _, ok := completionLabels(n)["代码"]; ok {
+		t.Fatalf("native struct-literal completion should filter 代码 for query 名: %#v", n)
+	}
+
+	// Empty query inside the braces lists every field.
+	n = completionAt(t, c, 16, mainURI, src, strings.Index(src, "Result{}")+len("Result{"))
+	for _, want := range []string{"名称", "代码"} {
+		if _, ok := completionLabels(n)[want]; !ok {
+			t.Fatalf("native struct-literal completion lost %s: %#v", want, n)
+		}
+	}
+
+	// Pointer literal: &Result{ completes the same fields.
+	n = completionAt(t, c, 17, mainURI, src, strings.Index(src, "&Result{}")+len("&Result{"))
+	for _, want := range []string{"名称", "代码"} {
+		if _, ok := completionLabels(n)[want]; !ok {
+			t.Fatalf("native pointer struct-literal completion lost %s: %#v", want, n)
+		}
 	}
 
 	// Import path completion, with the caret inside a partial path.

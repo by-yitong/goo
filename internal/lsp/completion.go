@@ -142,9 +142,131 @@ func (s *Server) completions(uri string, position sourcemap.Position) *completio
 				}
 			}
 		}
+		// Struct literal fields: `Result{名` completes the field names.
+		// Fields are not in any lexical scope, so they need their own
+		// candidate list, just like named arguments. Take the innermost
+		// literal enclosing the cursor, so nested literals complete the
+		// inner struct's fields.
+		var lit *ast.CompositeLit
+		for _, x := range f.Original {
+			c, ok := x.(*ast.CompositeLit)
+			if !ok || c.Lbrace == token.NoPos || pos <= c.Lbrace || pos >= c.End() {
+				continue
+			}
+			if lit == nil || (c.Pos() >= lit.Pos() && c.End() <= lit.End()) {
+				lit = c
+			}
+		}
+		if lit != nil {
+			if st := compositeLitStruct(f, lit, pos); st != nil {
+				used := map[string]bool{}
+				inValue := false
+				for _, elt := range lit.Elts {
+					kv, ok := elt.(*ast.KeyValueExpr)
+					if !ok {
+						continue
+					}
+					if id, ok := kv.Key.(*ast.Ident); ok {
+						used[id.Name] = true
+					}
+					if pos >= kv.Value.Pos() && pos <= kv.Value.End() {
+						inValue = true
+					}
+				}
+				// Inside a key's value the cursor wants a value, not a field.
+				if !inValue {
+					for i := 0; i < st.NumFields(); i++ {
+						field := st.Field(i)
+						if !field.Exported() && field.Pkg() != f.Package {
+							continue
+						}
+						original := field.Name()
+						if field.Pkg() != nil {
+							if m := f.Engine.PublicFields[field.Pkg().Path()]; m != nil {
+								if o, ok := m[field.Name()]; ok {
+									original = o
+								}
+							}
+						}
+						if used[original] {
+							continue
+						}
+						if !strings.HasPrefix(original, ctx.Query) && !(hasChinese(original) && MatchPinyin(original, ctx.Query)) {
+							continue
+						}
+						detail := types.TypeString(field.Type(), func(p *types.Package) string { return p.Name() })
+						ctx.Items = append(ctx.Items, completionItem(original, original+": ", detail, 5, ctx))
+					}
+				}
+			}
+		}
 	}
 	sort.SliceStable(ctx.Items, func(i, j int) bool { return text(obj(ctx.Items[i])["sortText"]) < text(obj(ctx.Items[j])["sortText"]) })
 	return ctx
+}
+// compositeLitStruct resolves the struct type of a composite literal.
+// TypeOf on the literal itself is the primary path: it still records a
+// type when an element key is invalid. When that misses, resolve the
+// literal's type expression instead (bare name, package selector, or an
+// anonymous struct type).
+func compositeLitStruct(f *compiler.File, lit *ast.CompositeLit, pos token.Pos) *types.Struct {
+	underlying := func(t types.Type) *types.Struct {
+		if t == nil {
+			return nil
+		}
+		if p, ok := types.Unalias(t).(*types.Pointer); ok {
+			t = p.Elem()
+		}
+		if st, ok := types.Unalias(t).Underlying().(*types.Struct); ok {
+			return st
+		}
+		return nil
+	}
+	if f.Info != nil {
+		if st := underlying(f.Info.TypeOf(lit)); st != nil {
+			return st
+		}
+		if lit.Type != nil {
+			if st := underlying(f.Info.TypeOf(lit.Type)); st != nil {
+				return st
+			}
+			switch typ := lit.Type.(type) {
+			case *ast.Ident:
+				if obj := f.Info.ObjectOf(typ); obj != nil {
+					if tn, ok := obj.(*types.TypeName); ok {
+						if st := underlying(tn.Type()); st != nil {
+							return st
+						}
+					}
+				}
+			case *ast.SelectorExpr:
+				if id, ok := typ.X.(*ast.Ident); ok {
+					if obj := f.Info.ObjectOf(id); obj != nil {
+						if pn, ok := obj.(*types.PkgName); ok {
+							if o := pn.Imported().Scope().Lookup(typ.Sel.Name); o != nil {
+								if tn, ok := o.(*types.TypeName); ok {
+									if st := underlying(tn.Type()); st != nil {
+										return st
+									}
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	// Last resort: look the bare type name up in the lexical scope.
+	if id, ok := lit.Type.(*ast.Ident); ok && f.Package != nil {
+		if scope := f.Package.Scope().Innermost(pos); scope != nil {
+			if _, obj := scope.LookupParent(id.Name, pos); obj != nil {
+				if tn, ok := obj.(*types.TypeName); ok {
+					return underlying(tn.Type())
+				}
+			}
+		}
+	}
+	return nil
 }
 func collectMembers(dst map[string]types.Object, t types.Type, pkg *types.Package) {
 	for _, typ := range []types.Type{t, types.NewPointer(t)} {
