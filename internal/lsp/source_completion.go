@@ -32,6 +32,9 @@ func (s *Server) sourceCompletions(uri string, position sourcemap.Position) *com
 	member := start > 0 && source[start-1] == '.'
 	if member {
 		s.packageMembers(uri, source, start, ctx)
+		if item := s.varPostfixItem(uri, source, start, end, position, ctx); item != nil {
+			ctx.Items = append(ctx.Items, item)
+		}
 		return ctx
 	}
 	keywords := []string{"break", "case", "chan", "const", "continue", "default", "defer", "else", "fallthrough", "for", "func", "go", "goto", "if", "import", "interface", "map", "package", "range", "return", "select", "struct", "switch", "type", "var"}
