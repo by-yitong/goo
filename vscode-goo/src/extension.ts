@@ -21,14 +21,11 @@ async function ensureClient(root: string): Promise<void> {
   const config = vscode.workspace.getConfiguration('goo', vscode.Uri.file(root));
   const bundled = extensionContext.asAbsolutePath(path.join('server', process.platform === 'win32' ? 'goo.exe' : 'goo'));
   const command = config.get<string>('serverPath') || (fs.existsSync(bundled) ? bundled : 'goo');
-  const gopls = config.get<string>('goplsPath');
   const client = new LanguageClient('goo', 'Goo', {
-   command, args: ['lsp'], transport: TransportKind.stdio,
-   options: { env: { ...process.env, ...(gopls ? { GOO_GOPLS: gopls } : {}) } }
+   command, args: ['lsp'], transport: TransportKind.stdio
   }, {
    documentSelector: [
-    { scheme: 'file', language: 'goo', pattern: root.replace(/\\/g, '/') + '/**/*.goo' },
-    { scheme: 'file', language: 'goo-go', pattern: root.replace(/\\/g, '/') + '/**/*.go' }
+    { scheme: 'file', language: 'goo', pattern: root.replace(/\\/g, '/') + '/**/*.goo' }
    ],
    workspaceFolder: { uri: vscode.Uri.file(root), name: path.basename(root), index: 0 },
    synchronize: { fileEvents: watcher }, initializationOptions: { semanticTokens: true }
@@ -41,20 +38,18 @@ async function ensureClient(root: string): Promise<void> {
  try { await promise; } catch (error) { starting.delete(root); clients.delete(root); throw error; }
 }
 async function routeDocument(doc: vscode.TextDocument): Promise<void> {
- if (doc.uri.scheme !== 'file' || !['go', 'goo', 'goo-go'].includes(doc.languageId)) return;
+ // Only .goo documents are routed to the goo client. Plain .go files keep
+ // languageId 'go' and are served by the Go extension's own gopls.
+ if (doc.uri.scheme !== 'file' || doc.languageId !== 'goo') return;
  const root = await moduleRoot(doc.uri.fsPath); if (!root) return;
- if (doc.languageId === 'goo') { await ensureClient(root); return; }
- let containsGoo = starting.has(root);
- if (!containsGoo) {
-  const files = await vscode.workspace.findFiles(new vscode.RelativePattern(root, '**/*.goo'), '**/{node_modules,vendor,.git}/**');
-  for (const file of files) { if (await moduleRoot(file.fsPath) === root) { containsGoo = true; break; } }
- }
- if (!containsGoo) return;
  await ensureClient(root);
- if (doc.languageId === 'go' && !doc.isClosed) await vscode.languages.setTextDocumentLanguage(doc, 'goo-go');
 }
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
  extensionContext = context;
+ // .go stays watched: .goo code may depend on .go packages, so the goo
+ // server must hear about .go changes (didChangeWatchedFiles) to
+ // invalidate its package loading. This is file watching only — .go
+ // documents themselves are never routed to the goo client.
  watcher = vscode.workspace.createFileSystemWatcher('**/*.{goo,go,mod,sum,work}');
  context.subscriptions.push(watcher);
  context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('goo-builtin', {
