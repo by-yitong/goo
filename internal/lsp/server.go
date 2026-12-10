@@ -50,6 +50,10 @@ type Server struct {
 	Versions        map[string]int
 	ResolveURIs     map[string]string
 	RenameNames     map[string]string
+	// Native selects the native LSP backend (GOO_LSP_BACKEND=native).
+	// Tests set it directly; start() also reads the environment.
+	Native        bool
+	NativeMethods map[string]bool
 	Client, Backend *Writer
 	Process         *exec.Cmd
 	Log             *log.Logger
@@ -126,6 +130,9 @@ func (s *Server) start(params map[string]any) error {
 	}
 	params["initializationOptions"] = options
 	s.Root = root
+	if os.Getenv("GOO_LSP_BACKEND") == "native" {
+		s.Native = true
+	}
 	if err := s.refresh(); err != nil {
 		s.Log.Print(err)
 	}
@@ -137,14 +144,29 @@ func (s *Server) start(params map[string]any) error {
 	s.Process.Dir = root
 	stdout, err := s.Process.StdoutPipe()
 	if err != nil {
+		if s.Native {
+			s.Log.Printf("gopls unavailable, native-only mode: %v", err)
+			return nil
+		}
 		return err
 	}
 	stdin, err := s.Process.StdinPipe()
 	if err != nil {
+		if s.Native {
+			s.Log.Printf("gopls unavailable, native-only mode: %v", err)
+			return nil
+		}
 		return err
 	}
 	s.Process.Stderr = os.Stderr
 	if err = s.Process.Start(); err != nil {
+		if s.Native {
+			// Native mode can run without gopls (fallback and .go files
+			// just become unavailable); gopls mode cannot.
+			s.Log.Printf("gopls unavailable, native-only mode: %v", err)
+			s.Process = nil
+			return nil
+		}
 		return fmt.Errorf("start gopls: %w", err)
 	}
 	s.Backend = &Writer{w: stdin}
@@ -236,12 +258,20 @@ func (s *Server) handle(m Message) error {
 		if err := s.start(params); err != nil {
 			return s.replyError(m, -32002, err.Error())
 		}
+		if s.Backend == nil {
+			// Native-only mode (gopls unavailable): advertise exactly
+			// what the registered native handlers implement.
+			return s.Client.Write(Message{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"capabilities": s.nativeCapabilities(), "serverInfo": map[string]any{"name": "goo", "version": "native"}}})
+		}
 	}
-	if s.Backend == nil {
+	if s.Backend == nil && !s.Native {
 		return s.replyError(m, -32002, "server not initialized")
 	}
 	if method == "" {
 		delete(s.BackendRequests, idKey(m["id"]))
+		if s.Backend == nil {
+			return nil
+		}
 		return s.Backend.Write(m)
 	}
 	if method == "textDocument/semanticTokens/full/delta" {
@@ -280,6 +310,9 @@ func (s *Server) handle(m Message) error {
 	}
 	switch method {
 	case "initialized":
+		if s.Backend == nil {
+			return nil
+		}
 		if err := s.Backend.Write(m); err != nil {
 			return err
 		}
@@ -386,6 +419,11 @@ func (s *Server) handle(m Message) error {
 	if strings.HasSuffix(uri, ".goo") && !s.readySource(uri) && m["id"] != nil {
 		return s.emptySourceReply(m, method, uri, params)
 	}
+	// Native backend: answer from the goo analysis directly. A handler
+	// that declines (or fails) falls through to gopls below.
+	if m["id"] != nil && s.tryNative(m, method, uri) {
+		return nil
+	}
 	if method == "textDocument/rename" {
 		if out := s.output(uri); out != nil {
 			pos := out.File.Token.Pos(sourcemap.Offset(out.File.Source, decodePosition(params["position"])))
@@ -423,6 +461,9 @@ func (s *Server) handle(m Message) error {
 			}
 		}
 		doc["uri"] = s.generatedURI(uri)
+	}
+	if s.Backend == nil {
+		return s.replyError(m, -32002, "gopls backend unavailable")
 	}
 	return s.Backend.Write(m)
 }
