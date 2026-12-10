@@ -151,3 +151,41 @@ func TestNativeCompletionResolve(t *testing.T) {
 		t.Fatalf("native resolve documentation (cross-package): %#v", got["documentation"])
 	}
 }
+
+func TestNativeCompletionStdlibMembers(t *testing.T) {
+	// `fmt.` member completion comes from the type-checked fmt package.
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/stdlib\n\ngo 1.27\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	src := "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt.\n}\n"
+	main := filepath.Join(dir, "main.goo")
+	if err := os.WriteFile(main, []byte(src), 0644); err != nil {
+		t.Fatal(err)
+	}
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+	n := completionAt(t, c, 20, URI(main), src, strings.Index(src, "fmt.")+len("fmt."))
+	if n["error"] != nil {
+		t.Fatalf("native stdlib completion: %#v", n)
+	}
+	for _, want := range []string{"Println", "Printf", "Print"} {
+		if _, ok := completionLabels(n)[want]; !ok {
+			t.Fatalf("native stdlib completion lost %s: %#v", want, completionLabels(n))
+		}
+	}
+	// A second completion after an edit reuses the loader's cached
+	// fmt check instead of re-type-checking it from source.
+	src2 := strings.Replace(src, "\tfmt.\n", "\tfmt.P\n", 1)
+	c.send(0, "textDocument/didChange", map[string]any{"textDocument": map[string]any{"uri": URI(main), "version": 2}, "contentChanges": []any{map[string]any{"text": src2}}})
+	n = completionAt(t, c, 21, URI(main), src2, strings.Index(src2, "fmt.P")+len("fmt.P"))
+	if n["error"] != nil {
+		t.Fatalf("native stdlib completion after change: %#v", n)
+	}
+	for _, want := range []string{"Println", "Printf"} {
+		if _, ok := completionLabels(n)[want]; !ok {
+			t.Fatalf("native stdlib completion after change lost %s: %#v", want, completionLabels(n))
+		}
+	}
+}

@@ -126,6 +126,20 @@ func (e *Engine) AnalyzeNative(ctx context.Context, dir string, base map[string]
 	if err != nil {
 		return nil, err
 	}
+	return e.analyzeNative(ctx, loader)
+}
+
+// AnalyzeNativeWithLoader is AnalyzeNative over a caller-owned loader.
+// The loader's caches (checked external packages, go list resolutions,
+// directory scans) survive across calls, so a long-lived caller such as
+// the LSP pays the fmt type-check once instead of once per analysis.
+// The caller swaps the per-round overlay in with SetOverlay before
+// calling; the loader itself is safe for concurrent use.
+func (e *Engine) AnalyzeNativeWithLoader(ctx context.Context, loader *PackageLoader) (*Result, error) {
+	return e.analyzeNative(ctx, loader)
+}
+
+func (e *Engine) analyzeNative(ctx context.Context, loader *PackageLoader) (*Result, error) {
 	var final *Result
 	previous := ""
 	for round := 0; round < 6; round++ {
@@ -545,12 +559,17 @@ func (c *nativeChecker) checkExternal(path, fromDir string) (*types.Package, err
 	}
 	c.loader.ResolveMany(importPaths, dir)
 	imp := &nativeImporter{checker: c, fromDir: dir}
+	// External packages only contribute their exported API (signatures,
+	// types) to completion, hover and signature help; their function
+	// bodies are never needed and their type errors are discarded
+	// below. Skipping bodies keeps the first `fmt.` completion from
+	// re-type-checking every body in fmt and its transitive deps.
 	conf := &types.Config{
 		Importer:         imp,
 		FakeImportC:      true,
 		Sizes:            types.SizesFor("gc", runtime.GOARCH),
 		GoVersion:        c.loader.GoVersion(),
-		IgnoreFuncBodies: false,
+		IgnoreFuncBodies: true,
 		Error:            func(error) {},
 	}
 	pkg, _ := conf.Check(path, c.fset, astFiles, nil)

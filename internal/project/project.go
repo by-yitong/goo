@@ -31,6 +31,13 @@ type Project struct {
 	// SkipPrune lets a long-lived LSP skip the whole-tree sweep for stale
 	// generated files after the first pass; the LSP never writes them.
 	SkipPrune bool
+	// Loader is a reusable PackageLoader owned by a long-lived caller
+	// (the LSP server). Its caches (checked external packages, `go
+	// list` resolutions, directory scans) survive across CompileContext
+	// calls, so external packages are type-checked once per server,
+	// not once per analysis. Nil means CompileContext builds a fresh
+	// loader per call (the CLI behaviour).
+	Loader *compiler.PackageLoader
 }
 
 func Open(dir string, documents map[string]string) (*Project, error) {
@@ -151,6 +158,12 @@ func (p *Project) CompileContext(ctx context.Context) (*compiler.Result, error) 
 	}
 	engine := compiler.New(p.RuntimePath, p.Inputs)
 	if p.NativeCheck {
+		if p.Loader != nil {
+			// Per-round overlay (open documents, generated runtime)
+			// goes in; the loader's caches stay warm.
+			p.Loader.SetOverlay(overlay)
+			return engine.AnalyzeNativeWithLoader(ctx, p.Loader)
+		}
 		return engine.AnalyzeNative(ctx, p.Root, overlay)
 	}
 	return engine.AnalyzeContext(ctx, p.Root, overlay)

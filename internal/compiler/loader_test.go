@@ -209,3 +209,40 @@ func TestLoaderPackageDirs(t *testing.T) {
 		t.Fatalf("runtime dir scan: %+v", pd)
 	}
 }
+
+func TestLoaderSetOverlay(t *testing.T) {
+	// SetOverlay swaps the per-round overlay without dropping the
+	// loader's caches: a later overlay's contents win for reads, and
+	// the loader stays usable afterwards.
+	dir := writeLoaderFixture(t, map[string]string{
+		"main.goo": "package main\n",
+	})
+	loader, err := NewPackageLoader(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Warm a cache entry first: resolving fmt populates goList.
+	if d := loader.Resolve("fmt", dir); d == "" {
+		t.Fatal("fmt did not resolve")
+	}
+	overlayFile := filepath.Join(dir, "main.go")
+	loader.SetOverlay(map[string][]byte{overlayFile: []byte("package main\n// v1\n")})
+	src, err := loader.ReadFile(overlayFile)
+	if err != nil || string(src) != "package main\n// v1\n" {
+		t.Fatalf("overlay read after SetOverlay: %q, %v", src, err)
+	}
+	loader.SetOverlay(map[string][]byte{overlayFile: []byte("package main\n// v2\n")})
+	src, err = loader.ReadFile(overlayFile)
+	if err != nil || string(src) != "package main\n// v2\n" {
+		t.Fatalf("overlay read after second SetOverlay: %q, %v", src, err)
+	}
+	// The goList cache survived the overlay swaps.
+	if d := loader.Resolve("fmt", dir); d == "" {
+		t.Fatal("fmt resolution lost after SetOverlay")
+	}
+	// Dropping the overlay falls back to disk (main.go is not there).
+	loader.SetOverlay(nil)
+	if _, err := loader.ReadFile(overlayFile); err == nil {
+		t.Fatal("expected missing file after overlay cleared")
+	}
+}

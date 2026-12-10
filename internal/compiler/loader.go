@@ -45,7 +45,15 @@ type PackageLoader struct {
 	root       string
 	modulePath string
 	goVersion  string // "go1.27" style, from the go.mod go directive ("" when unknown)
-	overlay    map[string][]byte
+	// overlay maps absolute file paths to in-memory contents (the
+	// generated runtime package, open LSP documents); it wins over
+	// disk reads. It is the only per-round state: the caches below
+	// live as long as the loader, so a long-lived caller reuses them
+	// across analyses and only swaps the overlay in per round
+	// (SetOverlay). The overlay map itself is never mutated in place,
+	// only replaced, so readers holding a snapshot stay consistent.
+	overlay   map[string][]byte
+	overlayMu sync.RWMutex
 
 	mu sync.Mutex
 	// goList caches `go list` resolutions by import path ("" = unresolved).
@@ -111,6 +119,29 @@ func NewPackageLoader(root string, overlay map[string][]byte) (*PackageLoader, e
 	return l, nil
 }
 
+// SetOverlay replaces the per-round overlay (open documents, generated
+// runtime) while keeping the loader's caches: type-checked external
+// packages, `go list` resolutions and directory scans stay warm. The
+// map is copied, so the caller keeps owning the one it passed in.
+func (l *PackageLoader) SetOverlay(overlay map[string][]byte) {
+	next := make(map[string][]byte, len(overlay))
+	for k, v := range overlay {
+		next[k] = v
+	}
+	l.overlayMu.Lock()
+	l.overlay = next
+	l.overlayMu.Unlock()
+}
+
+// getOverlay returns the current overlay snapshot. The map is never
+// mutated after publication, so the caller may read it without holding
+// the lock.
+func (l *PackageLoader) getOverlay() map[string][]byte {
+	l.overlayMu.RLock()
+	defer l.overlayMu.RUnlock()
+	return l.overlay
+}
+
 // Root returns the module root directory.
 func (l *PackageLoader) Root() string { return l.root }
 
@@ -153,7 +184,7 @@ func equalStrings(a, b []string) bool {
 
 // ReadFile returns a file's contents; overlay entries win over disk.
 func (l *PackageLoader) ReadFile(name string) ([]byte, error) {
-	if src, ok := l.overlay[filepath.Clean(name)]; ok {
+	if src, ok := l.getOverlay()[filepath.Clean(name)]; ok {
 		return src, nil
 	}
 	return os.ReadFile(name)
@@ -325,7 +356,7 @@ func (l *PackageLoader) PackageDirs() []string {
 		}
 		return nil
 	})
-	for path := range l.overlay {
+	for path := range l.getOverlay() {
 		if (strings.HasSuffix(path, ".go") || strings.HasSuffix(path, ".goo")) && isWithinDir(path, l.root) {
 			add(filepath.Dir(path))
 		}
@@ -368,15 +399,16 @@ func (l *PackageLoader) dirFingerprint(dir string) (time.Time, string) {
 	}
 	h := sha256.New()
 	var names []string
-	for path := range l.overlay {
+	overlay := l.getOverlay()
+	for path := range overlay {
 		if filepath.Dir(path) == dir {
 			names = append(names, path)
 		}
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		fmt.Fprintf(h, "%s\x00%d\x00", name, len(l.overlay[name]))
-		h.Write(l.overlay[name])
+		fmt.Fprintf(h, "%s\x00%d\x00", name, len(overlay[name]))
+		h.Write(overlay[name])
 	}
 	return latest, fmt.Sprintf("%x", h.Sum(nil))
 }
@@ -396,7 +428,7 @@ func (l *PackageLoader) scanDir(dir string, mt time.Time, oh string) *packageDir
 			}
 		}
 	}
-	for path := range l.overlay {
+	for path := range l.getOverlay() {
 		if filepath.Dir(path) == dir {
 			names[filepath.Base(path)] = true
 		}
@@ -438,7 +470,7 @@ func (l *PackageLoader) scanGoFile(d *packageDir, full, name string, imports map
 	if err != nil {
 		return
 	}
-	if _, inOverlay := l.overlay[filepath.Clean(full)]; inOverlay {
+	if _, inOverlay := l.getOverlay()[filepath.Clean(full)]; inOverlay {
 		if !matchGoSource(name, src) {
 			return
 		}

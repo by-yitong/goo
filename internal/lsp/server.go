@@ -36,6 +36,12 @@ type Server struct {
 	// LastErrors is the latest analysis's Result.Errors, kept so pull
 	// diagnostics can answer from it without re-running the check.
 	LastErrors []error
+	// loader is the one PackageLoader for the server's lifetime. Its
+	// caches (checked external packages, `go list` resolutions,
+	// directory scans) survive across analyses, so fmt and its
+	// transitive deps are type-checked once, not once per keystroke.
+	// Each analysis swaps its own overlay in (see CompileContext).
+	loader *compiler.PackageLoader
 	Open       map[string]bool
 	Versions   map[string]int
 	ResolveURIs map[string]string
@@ -131,6 +137,16 @@ func (s *Server) refresh() error {
 	p.NativeCheck = true
 	p.SkipPrune = s.Pruned
 	s.Pruned = true
+	// One loader for the server's lifetime: its external-package cache
+	// is what keeps the Nth analysis from re-type-checking fmt. A
+	// failed build leaves p.Loader nil, which falls back to a fresh
+	// loader per analysis (the old behaviour).
+	if s.loader == nil || s.loader.Root() != s.Root {
+		if l, err := compiler.NewPackageLoader(s.Root, nil); err == nil {
+			s.loader = l
+		}
+	}
+	p.Loader = s.loader
 	// Analysis runs asynchronously; requests that arrive while it is
 	// pending are queued in handle() until the analysis is fresh.
 	s.scheduleAnalysis(p)
