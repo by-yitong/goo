@@ -1,10 +1,12 @@
 package lsp
 
 import (
+	"fmt"
 	"go/scanner"
 	"goo/internal/compiler"
 	"goo/internal/sourcemap"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -75,40 +77,133 @@ func (s *Server) publishSyntaxDiagnostics(result *compiler.Result) {
 		s.DiagFormat = map[string][]any{}
 	}
 	for uri := range s.Open {
-		source := s.Documents[Path(uri)]
-		// Formatting (and its parse errors) depends only on the document
-		// text; re-running it for every open file on every analysis is
-		// pure waste. Cache it per document version.
-		formatDiags, ok := s.DiagFormat[uri]
-		if !ok || s.DiagSource[uri] != source {
-			formatDiags = nil
-			if _, err := compiler.Format(source); err != nil {
-				if list, ok := err.(scanner.ErrorList); ok {
-					for _, e := range list {
-						formatDiags = append(formatDiags, map[string]any{"range": diagnosticRange(source, e.Pos.Offset), "severity": 1, "source": "goo", "message": e.Msg})
-					}
-				} else {
-					formatDiags = append(formatDiags, map[string]any{"range": sourcemap.Range{}, "severity": 1, "source": "goo", "message": err.Error()})
-				}
-			}
-			s.DiagSource[uri] = source
-			s.DiagFormat[uri] = formatDiags
-		}
-		diagnostics := append([]any{}, formatDiags...)
-		// gopls supplies type diagnostics; Goo supplies parser and lowering diagnostics.
-		if out := s.output(uri); out != nil {
-			for _, e := range out.File.Errors {
-				msg := e.Error()
-				rng := sourcemap.Range{}
-				if pe, ok := e.(*compiler.PosError); ok {
-					msg = pe.Msg
-					rng = diagnosticRange(source, pe.Fset.Position(pe.Pos).Offset)
-				}
-				diagnostics = append(diagnostics, map[string]any{"range": rng, "severity": 1, "source": "goo", "message": msg})
-			}
-		}
+		diagnostics := s.diagnosticsFor(uri, result.Errors)
 		s.Client.Write(Message{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": map[string]any{"uri": uri, "diagnostics": diagnostics}})
 	}
+}
+
+// diagnosticsFor returns the diagnostics for one open document: format
+// diagnostics (cached per document version) + lowering diagnostics, and
+// (native mode only) the type errors from the direct check parsed out of
+// Result.Errors. Entries are deduplicated by start position + message,
+// so an error reported both as a lowering diagnostic and as a type error
+// shows up once. In gopls mode the type errors stay off: gopls's
+// mapped-back diagnostics would duplicate them.
+func (s *Server) diagnosticsFor(uri string, errs []error) []any {
+	source := s.Documents[Path(uri)]
+	formatDiags, ok := s.DiagFormat[uri]
+	if !ok || s.DiagSource[uri] != source {
+		formatDiags = nil
+		if _, err := compiler.Format(source); err != nil {
+			if list, ok := err.(scanner.ErrorList); ok {
+				for _, e := range list {
+					formatDiags = append(formatDiags, map[string]any{"range": diagnosticRange(source, e.Pos.Offset), "severity": 1, "source": "goo", "message": e.Msg})
+				}
+			} else {
+				formatDiags = append(formatDiags, map[string]any{"range": sourcemap.Range{}, "severity": 1, "source": "goo", "message": err.Error()})
+			}
+		}
+		s.DiagSource[uri] = source
+		s.DiagFormat[uri] = formatDiags
+	}
+	diagnostics := append([]any{}, formatDiags...)
+	// gopls supplies type diagnostics; Goo supplies parser and lowering diagnostics.
+	if out := s.output(uri); out != nil {
+		for _, e := range out.File.Errors {
+			msg := e.Error()
+			rng := sourcemap.Range{}
+			if pe, ok := e.(*compiler.PosError); ok {
+				msg = pe.Msg
+				rng = diagnosticRange(source, pe.Fset.Position(pe.Pos).Offset)
+			}
+			diagnostics = append(diagnostics, map[string]any{"range": rng, "severity": 1, "source": "goo", "message": msg})
+		}
+	}
+	if s.Native && strings.HasSuffix(uri, ".goo") {
+		for _, e := range errs {
+			// Lowering diagnostics are already published via File.Errors
+			// above; only type errors live here as plain strings.
+			if _, ok := e.(*compiler.PosError); ok {
+				continue
+			}
+			file, line, col, msg, ok := parseResultError(e.Error(), s.errorFiles())
+			if !ok || !samePath(file, Path(uri)) {
+				continue
+			}
+			rng := diagnosticRange(source, sourcemap.Offset(source, sourcemap.Position{Line: line - 1, Character: col - 1}))
+			diagnostics = append(diagnostics, map[string]any{"range": rng, "severity": 1, "source": "goo", "message": s.originalNames(msg)})
+		}
+	}
+	seen := map[string]bool{}
+	unique := []any{}
+	for _, d := range diagnostics {
+		dm := obj(d)
+		rng := decodeRange(dm["range"])
+		key := fmt.Sprintf("%d:%d:%s", rng.Start.Line, rng.Start.Character, text(dm["message"]))
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		unique = append(unique, d)
+	}
+	return unique
+}
+
+// errorFiles lists the source files a Result.Errors position can point
+// at: open documents plus every analyzed source file, longest first so a
+// path that is a prefix of another cannot win the match.
+func (s *Server) errorFiles() []string {
+	seen := map[string]bool{}
+	var files []string
+	for name := range s.Documents {
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		files = append(files, name)
+	}
+	for _, out := range s.Outputs {
+		if out == nil || seen[out.Name] {
+			continue
+		}
+		seen[out.Name] = true
+		files = append(files, out.Name)
+	}
+	sort.Slice(files, func(i, j int) bool { return len(files[i]) > len(files[j]) })
+	return files
+}
+
+// parseResultError parses a "file:line:col: message" error string (the
+// shape go/types errors take in Result.Errors) against the known source
+// files. It reports the file, 1-based line/column and message. The
+// column may be absent ("file:line: message"); messages containing
+// colons are not misparsed because only the segment before the first
+// colon after the line number is tried as a column.
+func parseResultError(msg string, files []string) (file string, line, col int, rest string, ok bool) {
+	for _, f := range files {
+		if !strings.HasPrefix(msg, f+":") {
+			continue
+		}
+		rest := msg[len(f)+1:]
+		colon := strings.Index(rest, ":")
+		if colon < 0 {
+			continue
+		}
+		l, err := strconv.Atoi(strings.TrimSpace(rest[:colon]))
+		if err != nil || l < 1 {
+			continue
+		}
+		rest = strings.TrimSpace(rest[colon+1:])
+		col = 1
+		if i := strings.Index(rest, ":"); i >= 0 {
+			if c, err := strconv.Atoi(strings.TrimSpace(rest[:i])); err == nil && c >= 1 {
+				col = c
+				rest = strings.TrimSpace(rest[i+1:])
+			}
+		}
+		return f, l, col, rest, true
+	}
+	return "", 0, 0, "", false
 }
 
 // diagnosticRange covers the identifier or literal at the offset so the
