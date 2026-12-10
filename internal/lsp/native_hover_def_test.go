@@ -52,7 +52,11 @@ func writeHoverDefFixture(t *testing.T) (dir, main, lib, goName string, src, lib
 		"\n" +
 		"func 问候({称呼 string = \"你好\"}) string { return 称呼 }\n" +
 		"\n" +
-		"func main() { println(问好()); println(GoHelper()); lib.公开函数(); println(用形状(圆形{半径: 1})); println(问候(称呼: \"嗨\")) }\n"
+		"func main() { println(问好()); println(GoHelper()); lib.公开函数(); println(用形状(圆形{半径: 1})); println(问候(称呼: \"嗨\")) }\n" +
+		"\n" +
+		"struct Result { 名称 string; 代码 int }\n" +
+		"\n" +
+		"func 用结果() { var x Result; println(x.名称) }\n"
 	main = filepath.Join(dir, "main.goo")
 	os.WriteFile(main, []byte(src), 0644)
 	return dir, main, lib, goName, src, libSrc, goSrc
@@ -761,5 +765,40 @@ func TestNativeCatchHover(t *testing.T) {
 	v = hoverValue(t, n)
 	if !strings.Contains(v, "err") || !strings.Contains(v, "error") {
 		t.Fatalf("catch err use hover: %#v", n)
+	}
+}
+
+// TestNativeStructShorthandHoverDefinition: the struct shorthand
+// `struct Result { ... }` (d8502a7, 6bc9b5e) answers natively like the
+// long form `type Result struct { ... }` — hover shows the struct type
+// with its fields, and definition from a use lands on the `Result` in
+// the `struct Result {` declaration line.
+func TestNativeStructShorthandHoverDefinition(t *testing.T) {
+	ensureNativeHoverDef()
+	dir, main, _, goName, src, _, goSrc := writeHoverDefFixture(t)
+	_ = dir
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": src}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(goName), "languageId": "go", "version": 1, "text": goSrc}})
+
+	// Hover on the Result use in 用结果 (line 20): the struct type with
+	// both fields, no generated Goo_ name.
+	n := c.request(t, 10, "textDocument/hover", defParams(URI(main), linePos(src, 20, "Result")))
+	v := hoverValue(t, n)
+	if !strings.Contains(v, "Result") || !strings.Contains(v, "struct") ||
+		!strings.Contains(v, "名称") || !strings.Contains(v, "string") ||
+		!strings.Contains(v, "代码") || !strings.Contains(v, "int") {
+		t.Fatalf("struct-shorthand hover: %#v", n)
+	}
+	if strings.Contains(v, "Goo_") {
+		t.Fatalf("struct-shorthand hover exposed a generated name: %#v", n)
+	}
+	// Definition from the same use lands on `Result` in
+	// `struct Result {` (line 18, char 7).
+	n = c.request(t, 11, "textDocument/definition", defParams(URI(main), linePos(src, 20, "Result")))
+	assertDefinitionSource(t, n, URI(main), "Result", src)
+	if _, start := defTarget(t, n); start.Line != 18 || start.Character != 7 {
+		t.Fatalf("struct-shorthand definition range: %#v", n)
 	}
 }

@@ -9,7 +9,7 @@ import (
 	"goo/internal/sourcemap"
 )
 
-const nativeCompletionMain = "package main\n\nimport \"example.com/native/utils\"\n\n// 画一条线。\npub func 绘制线条(x int, y int, {宽度 int = 1, 颜色 string = \"black\"}) {}\n\nfunc 问候() string { return \"hello\" }\n\ntype Result struct { 名称 string; 代码 int }\n\nfunc main() {\n\tprintln(问候())\n\tutils.获取数据()\n\t_ = 问\n\t_ = hzxt\n\t绘制线条(1, 2, 宽)\n\t_ = utils.获\n\t_ = Result{名}\n\t_ = Result{}\n\t_ = &Result{}\n}\n"
+const nativeCompletionMain = "package main\n\nimport \"example.com/native/utils\"\n\n// 画一条线。\npub func 绘制线条(x int, y int, {宽度 int = 1, 颜色 string = \"black\"}) {}\n\nfunc 问候() string { return \"hello\" }\n\ntype Result struct { 名称 string; 代码 int }\n\nfunc main() {\n\tprintln(问候())\n\tutils.获取数据()\n\t_ = 问\n\t_ = hzxt\n\t绘制线条(1, 2, 宽)\n\t_ = utils.获\n\t_ = Result{名}\n\t_ = Result{}\n\t_ = &Result{}\n\tvar x Res\n}\n"
 
 const nativeCompletionUtils = "package utils\n\n// 取远端数据。\npub func 获取数据() string { return \"ok\" }\n\npub func 绘制线条() {}\n"
 
@@ -129,6 +129,13 @@ func TestNativeCompletion(t *testing.T) {
 		if _, ok := completionLabels(n)[want]; !ok {
 			t.Fatalf("native pointer struct-literal completion lost %s: %#v", want, n)
 		}
+	}
+
+	// Struct-shorthand type: `var x Res` completes to Result, declared
+	// below as `struct Result { ... }` rather than `type Result struct`.
+	n = completionAt(t, c, 18, mainURI, src, strings.Index(src, "var x Res")+len("var x Res"))
+	if _, ok := completionLabels(n)["Result"]; !ok {
+		t.Fatalf("native struct-shorthand completion lost Result: %#v", n)
 	}
 
 	// Import path completion, with the caret inside a partial path.

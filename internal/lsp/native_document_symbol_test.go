@@ -58,6 +58,44 @@ func findSymbol(value any, name string) map[string]any {
 
 const nativeSymbolMethodFirst = "package main\n\nfunc (p 点) 移动() {}\n\npub type 点 struct {\n\tpub 横 int\n\t纵 int\n}\n\nfunc main() {}\n"
 
+const nativeSymbolShorthandMain = "package main\n\nstruct Result { 名称 string; 代码 int }\n\nfunc main() { var x Result; println(x.名称) }\n"
+
+func TestNativeDocumentSymbolStructShorthand(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/native-sym-shorthand\n\ngo 1.27\n"), 0644)
+	main := filepath.Join(dir, "main.goo")
+	os.WriteFile(main, []byte(nativeSymbolShorthandMain), 0644)
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": nativeSymbolShorthandMain}})
+
+	// The shorthand struct is a top-level symbol with its fields as
+	// children, just like the long form `type Result struct { ... }`.
+	n := c.request(t, 10, "textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": URI(main)}})
+	if n["error"] != nil {
+		t.Fatalf("native documentSymbol (struct shorthand): %#v", n)
+	}
+	assertDocumentSymbols(t, n["result"], nativeSymbolShorthandMain)
+	top := topLevelNames(n["result"])
+	found := false
+	for _, name := range top {
+		if name == "Result" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("native symbols lost shorthand Result: %#v", n["result"])
+	}
+	result := findSymbol(n["result"], "Result")
+	if result == nil {
+		t.Fatal("native symbols lost Result")
+	}
+	children := symbolNames(obj(result)["children"])
+	if !children["名称"] || !children["代码"] {
+		t.Fatalf("Result children: %#v", result["children"])
+	}
+}
+
 func TestNativeDocumentSymbolMethodBeforeType(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/native-sym-first\n\ngo 1.27\n"), 0644)
