@@ -59,7 +59,7 @@ func startNativeTestServer(t *testing.T, dir string, native bool) *nativeTestCli
 		"rootUri":               URI(dir),
 		"capabilities": map[string]any{"textDocument": map[string]any{
 			"definition":     map[string]any{"linkSupport": true},
-			"documentSymbol":  map[string]any{"hierarchicalDocumentSymbolSupport": true},
+			"documentSymbol": map[string]any{"hierarchicalDocumentSymbolSupport": true},
 			"semanticTokens": map[string]any{"requests": map[string]any{"full": true}, "tokenTypes": []string{"function", "variable", "namespace"}, "tokenModifiers": []string{"declaration", "definition"}, "formats": []string{"relative"}},
 		}},
 	})

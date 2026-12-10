@@ -32,6 +32,7 @@ var semanticTokenModifiers = []string{
 	"declaration", "definition", "readonly", "static", "deprecated",
 	"abstract", "async", "modification", "documentation", "defaultLibrary",
 }
+
 // m carries source (.goo) positions and URIs. The handler must write its
 // reply to s.Client itself and return true when it did. Returning false
 // (or an error) falls back to the gopls backend. Handlers run with s.mu
