@@ -41,6 +41,48 @@ func nativeDocumentSymbol(s *Server, m Message) (bool, error) {
 		children, _ := parent["children"].([]any)
 		parent["children"] = append(children, child)
 	}
+	// First pass: build every named type before attaching methods, so
+	// a method declared before its receiver type still nests under it.
+	// A single pass only knew the types seen so far and dropped earlier
+	// methods to the top level.
+	builtTypes := map[*ast.TypeSpec]map[string]any{}
+	for _, decl := range file.Decls {
+		d, ok := decl.(*ast.GenDecl)
+		if !ok || d.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range d.Specs {
+			ts, ok := spec.(*ast.TypeSpec)
+			if !ok {
+				continue
+			}
+			start := ts.Pos()
+			if pub, ok := ext.PublicTypes[ts]; ok {
+				start = pub
+			}
+			sym := map[string]any{"name": ts.Name.Name, "kind": typeKind(ts.Type), "range": span(start, ts.End()), "selectionRange": identRange(ts.Name)}
+			switch t := ts.Type.(type) {
+			case *ast.StructType:
+				for _, field := range t.Fields.List {
+					for _, child := range fieldSymbols(field, ext, span, source, tf) {
+						addChild(sym, child)
+					}
+				}
+			case *ast.InterfaceType:
+				for _, field := range t.Methods.List {
+					for _, child := range fieldSymbols(field, ext, span, source, tf) {
+						addChild(sym, child)
+					}
+				}
+			}
+			builtTypes[ts] = sym
+			if _, seen := typesByName[ts.Name.Name]; !seen {
+				typesByName[ts.Name.Name] = sym
+			}
+		}
+	}
+	// Second pass: emit top-level symbols in declaration order,
+	// nesting each method under its receiver type when one exists.
 	for _, decl := range file.Decls {
 		switch d := decl.(type) {
 		case *ast.FuncDecl:
@@ -68,27 +110,7 @@ func nativeDocumentSymbol(s *Server, m Message) (bool, error) {
 					if !ok {
 						continue
 					}
-					start := ts.Pos()
-					if pub, ok := ext.PublicTypes[ts]; ok {
-						start = pub
-					}
-					sym := map[string]any{"name": ts.Name.Name, "kind": typeKind(ts.Type), "range": span(start, ts.End()), "selectionRange": identRange(ts.Name)}
-					switch t := ts.Type.(type) {
-					case *ast.StructType:
-						for _, field := range t.Fields.List {
-							for _, child := range fieldSymbols(field, ext, span, source, tf) {
-								addChild(sym, child)
-							}
-						}
-					case *ast.InterfaceType:
-						for _, field := range t.Methods.List {
-							for _, child := range fieldSymbols(field, ext, span, source, tf) {
-								addChild(sym, child)
-							}
-						}
-					}
-					typesByName[ts.Name.Name] = sym
-					symbols = append(symbols, sym)
+					symbols = append(symbols, builtTypes[ts])
 				}
 			case token.VAR, token.CONST:
 				kind := 13 // Variable

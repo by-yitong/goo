@@ -3,6 +3,7 @@ package lsp
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -54,6 +55,58 @@ func findSymbol(value any, name string) map[string]any {
 		visit(list)
 	}
 	return found
+}
+
+const nativeSymbolMethodFirst = "package main\n\nfunc (p 点) 移动() {}\n\npub type 点 struct {\n\tpub 横 int\n\t纵 int\n}\n\nfunc main() {}\n"
+
+func TestNativeDocumentSymbolMethodBeforeType(t *testing.T) {
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/native-sym-first\n\ngo 1.27\n"), 0644)
+	main := filepath.Join(dir, "main.goo")
+	os.WriteFile(main, []byte(nativeSymbolMethodFirst), 0644)
+	d := startDual(t, dir)
+	d.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": URI(main), "languageId": "goo", "version": 1, "text": nativeSymbolMethodFirst}})
+
+	// The method is declared before its receiver type: it must still
+	// nest under the type instead of falling back to the top level.
+	g, n := d.request(t, 10, "textDocument/documentSymbol", map[string]any{"textDocument": map[string]any{"uri": URI(main)}})
+	if n["error"] != nil {
+		t.Fatalf("native documentSymbol (method first): %#v", n)
+	}
+	assertDocumentSymbols(t, n["result"], nativeSymbolMethodFirst)
+	for _, name := range topLevelNames(n["result"]) {
+		if name == "移动" {
+			t.Fatalf("移动 fell back to top level: %#v", n["result"])
+		}
+	}
+	point := findSymbol(n["result"], "点")
+	if point == nil {
+		t.Fatal("native symbols lost 点")
+	}
+	children := symbolNames(obj(point)["children"])
+	if !children["横"] || !children["纵"] || !children["移动"] {
+		t.Fatalf("点 children: %#v", point["children"])
+	}
+	// gopls itself leaves the method at the top level when it is
+	// declared before its receiver type, and names it "(点).移动",
+	// so only require the name sets to agree, as in
+	// TestNativeDocumentSymbol: every native top-level name must
+	// appear somewhere in the gopls symbols.
+	goplsNames := symbolNames(g["result"])
+	for _, name := range topLevelNames(n["result"]) {
+		if !goplsNames[name] {
+			t.Fatalf("native top-level symbol %q missing from gopls symbols: %#v", name, g["result"])
+		}
+	}
+	found := false
+	for name := range goplsNames {
+		if strings.Contains(name, "移动") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("gopls symbols lost 移动: %#v", g["result"])
+	}
 }
 
 func TestNativeDocumentSymbol(t *testing.T) {
