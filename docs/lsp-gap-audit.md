@@ -37,13 +37,15 @@
 
 ## 缺口清单（gopls 有、goo 无）
 
+2026-12-11 对齐轮次已补 1–5（连同 package/import 补全、上下文感知补全、标准库+依赖导入补全、标准库自动导入、结构片段），仅剩 6。
+
 | # | 方法 | goo | 用户侧影响 |
 |---|---|---|---|
-| 1 | `textDocument/typeHierarchy`（`prepareTypeHierarchy` + `typeHierarchy/subtypes` + `typeHierarchy/supertypes`） | ❌ 无 | 对接口/结构体按 F12 只能跳定义，看不到"谁实现了这个接口 / 这个类型继承了谁"；重构接口时只能靠全文搜索找实现 |
-| 2 | `textDocument/documentLink` | ❌ 无 | import 路径、注释里的 URL 不可点击跳转；只能手动复制路径打开 |
-| 3 | `textDocument/codeLens` | ❌ 无 | 函数/方法上方不显示"引用次数"、测试入口等行内透镜；想看谁在用某个函数只能手动查引用 |
-| 4 | `textDocument/prepareRename` | ❌ 无（rename 本身有） | 重命名前 VS Code 不会先校验光标处是否可重命名、也给不出默认新名字；F2 直接弹框，非法位置要等服务端报错才知道 |
-| 5 | `textDocument/semanticTokens/range` | ❌ 无（仅 full） | 大文件滚动/编辑时语义高亮只能整文档重算，着色更新慢、偶有闪烁；小文件无感知 |
+| 1 | `textDocument/typeHierarchy`（`prepareTypeHierarchy` + `typeHierarchy/subtypes` + `typeHierarchy/supertypes`） | ✅ 2026-12-11 已补（`native_typehierarchy.go`；覆盖模块+已导入包命名类型，空接口不进 supertypes） | — |
+| 2 | `textDocument/documentLink` | ✅ 2026-12-11 已补（`native_links.go`；import 路径跳包源码、注释 URL 可点击） | — |
+| 3 | `textDocument/codeLens` | ✅ 2026-12-11 已补（`native_codelens.go` + 扩展 `goo.showReferences`/`goo.runTest` 命令；引用计数 + run test/benchmark/example/fuzz，无 debug lens） | — |
+| 4 | `textDocument/prepareRename` | ✅ 2026-12-11 已补（与 rename 同一套可重命名检查） | — |
+| 5 | `textDocument/semanticTokens/range` | ✅ 2026-12-11 已补 | — |
 | 6 | `workspace/executeCommand`（gopls.* 命令族，如 `gopls.add_test` / `gopls.extract` / `gopls.generate` 等） | ❌ 无 | 没有"生成测试"、"提取函数"、"生成方法存根"这类一键重构命令；只能手写 |
 
 ## gopls 自己也不支持——不算缺口

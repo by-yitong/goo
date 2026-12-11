@@ -41,6 +41,7 @@ import (
 func init() {
 	registerNative("textDocument/references", nativeReferences)
 	registerNative("textDocument/rename", nativeRename)
+	registerNative("textDocument/prepareRename", nativePrepareRename)
 	registerNative("workspace/symbol", nativeWorkspaceSymbol)
 	registerNative("textDocument/prepareCallHierarchy", nativePrepareCallHierarchy)
 	registerNative("callHierarchy/incomingCalls", nativeIncomingCalls)
@@ -340,6 +341,62 @@ func nativeReferences(s *Server, m Message) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// nativePrepareRename validates that the symbol at the cursor can be
+// renamed (the same checks rename itself applies) and returns the
+// identifier range to edit, so the client can refuse up front with the
+// reason instead of after the user types a new name.
+func nativePrepareRename(s *Server, m Message) (bool, error) {
+	params := obj(m["params"])
+	uri := text(obj(params["textDocument"])["uri"])
+	pos := decodePosition(params["position"])
+	target, f := s.objectAtCursor(uri, pos)
+	if target == nil || f == nil {
+		return false, fmt.Errorf("no symbol at this position")
+	}
+	if _, ok := target.(*types.PkgName); ok {
+		return false, fmt.Errorf("cannot rename a package")
+	}
+	idx := s.refIndex()
+	if idx.goOcc[target] {
+		return false, fmt.Errorf("cannot rename: symbol is also referenced from .go files")
+	}
+	if idx.synthetic[target] {
+		return false, fmt.Errorf("cannot rename: symbol has generated occurrences with no source identifier")
+	}
+	occs := idx.byObj[target]
+	if len(occs) == 0 {
+		return false, fmt.Errorf("symbol has no occurrences in this module")
+	}
+	hasDecl := false
+	for _, o := range occs {
+		if o.decl {
+			hasDecl = true
+			break
+		}
+	}
+	if !hasDecl {
+		return false, fmt.Errorf("cannot rename a symbol declared outside this module")
+	}
+	off := sourcemap.Offset(f.Source, pos)
+	for _, x := range f.Original {
+		id, ok := x.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		start := f.Token.Offset(id.Pos())
+		name, ok := sourceIdentAt(f.Source, start)
+		if !ok || off < start || off > start+len(name) {
+			continue
+		}
+		rng := sourcemap.Range{Start: sourcemap.At(f.Source, start), End: sourcemap.At(f.Source, start+len(name))}
+		if err := s.replyResult(m, map[string]any{"range": rng, "placeholder": name}); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	return false, fmt.Errorf("no symbol at this position")
 }
 
 func nativeRename(s *Server, m Message) (bool, error) {

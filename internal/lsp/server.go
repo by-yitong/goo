@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
 type Server struct {
@@ -57,6 +58,11 @@ type Server struct {
 	// (via go/importer) for auto-import member completion.
 	stdPackages map[string]*types.Package
 	stdImporter types.Importer
+	// depImports caches dependency package paths/names for import
+	// completion, keyed by module root and go.mod mtime.
+	depImports map[string]string
+	depRoot    string
+	depModTime time.Time
 }
 
 func New(w io.Writer) *Server {

@@ -272,6 +272,18 @@ func TestPackageClauseAndImportCompletion(t *testing.T) {
 	if !foundEdit {
 		t.Fatalf("auto-import completion for http.Get has no import edit: %#v", items)
 	}
+	// Structural snippets replace the bare keyword in context.
+	c.change(uri, "package utils\n\nfu", 7)
+	items = c.complete(uri, "package utils\n\nfu")
+	requireLabel(t, items, "func")
+	for _, item := range items {
+		if text(obj(item)["label"]) == "func" && text(obj(item)["detail"]) != "function" {
+			t.Fatalf("top-level func completion is not the snippet: %#v", item)
+		}
+	}
+	body := "package utils\n\nfunc main() {\n\tife"
+	c.change(uri, body, 8)
+	requireLabel(t, c.complete(uri, body), "iferr")
 }
 
 func TestLiveLocalPackageCompletions(t *testing.T) {

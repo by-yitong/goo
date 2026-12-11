@@ -105,14 +105,14 @@ func (s *Server) nativeCapabilities() map[string]any {
 			caps["documentRangeFormattingProvider"] = true
 		case "textDocument/onTypeFormatting":
 			caps["documentOnTypeFormattingProvider"] = map[string]any{"firstTriggerCharacter": "}", "moreTriggerCharacter": []string{}}
-		case "textDocument/rename":
-			caps["renameProvider"] = map[string]any{"prepareProvider": false}
+		case "textDocument/rename", "textDocument/prepareRename":
+			caps["renameProvider"] = map[string]any{"prepareProvider": true}
 		case "textDocument/foldingRange":
 			caps["foldingRangeProvider"] = true
 		case "textDocument/selectionRange":
 			caps["selectionRangeProvider"] = true
-		case "textDocument/semanticTokens/full":
-			caps["semanticTokensProvider"] = map[string]any{"legend": map[string]any{"tokenTypes": semanticTokenTypes, "tokenModifiers": semanticTokenModifiers}, "range": false, "full": map[string]any{"delta": false}}
+		case "textDocument/semanticTokens/full", "textDocument/semanticTokens/range":
+			caps["semanticTokensProvider"] = map[string]any{"legend": map[string]any{"tokenTypes": semanticTokenTypes, "tokenModifiers": semanticTokenModifiers}, "range": true, "full": map[string]any{"delta": false}}
 		case "textDocument/inlayHint":
 			caps["inlayHintProvider"] = map[string]any{"resolveProvider": false}
 		case "textDocument/signatureHelp":
@@ -121,6 +121,8 @@ func (s *Server) nativeCapabilities() map[string]any {
 			caps["callHierarchyProvider"] = true
 		case "textDocument/prepareCallHierarchy":
 			caps["callHierarchyProvider"] = true
+		case "textDocument/prepareTypeHierarchy":
+			caps["typeHierarchyProvider"] = true
 		case "textDocument/diagnostic":
 			caps["diagnosticProvider"] = map[string]any{"interFileDependencies": true, "workspaceDiagnostics": false}
 		}

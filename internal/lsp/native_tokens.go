@@ -24,6 +24,7 @@ import (
 
 func init() {
 	registerNative("textDocument/semanticTokens/full", nativeSemanticTokensFull)
+	registerNative("textDocument/semanticTokens/range", nativeSemanticTokensRange)
 	registerNative("textDocument/inlayHint", nativeInlayHint)
 }
 
@@ -76,6 +77,17 @@ func nativeSemanticTokensFull(s *Server, m Message) (bool, error) {
 		return false, nil
 	}
 	return true, s.replyResult(m, map[string]any{"data": semanticTokensData(f)})
+}
+
+func nativeSemanticTokensRange(s *Server, m Message) (bool, error) {
+	params := obj(m["params"])
+	uri := text(obj(params["textDocument"])["uri"])
+	f := s.completionFile(uri)
+	if f == nil || f.Token == nil {
+		return false, nil
+	}
+	rng := decodeRange(params["range"])
+	return true, s.replyResult(m, map[string]any{"data": semanticTokensInRange(f, rng)})
 }
 
 func nativeInlayHint(s *Server, m Message) (bool, error) {
@@ -427,9 +439,31 @@ func classifyToken(cl *semClassifier, tok token.Token, lit string, off int) (typ
 // semanticTokensData scans the source and returns the delta-encoded
 // LSP data array (5 ints per token), with columns in UTF-16 units.
 func semanticTokensData(f *compiler.File) []int {
+	return encodeSemanticTokens(collectSemanticTokens(f))
+}
+
+// semanticTokensInRange is semanticTokensData restricted to tokens
+// starting inside rng, for textDocument/semanticTokens/range. The
+// delta encoding still anchors the first token absolutely, as the
+// protocol expects.
+func semanticTokensInRange(f *compiler.File, rng sourcemap.Range) []int {
+	tokens := []semTok{}
+	for _, t := range collectSemanticTokens(f) {
+		if t.line < rng.Start.Line || t.line == rng.Start.Line && t.char < rng.Start.Character {
+			continue
+		}
+		if t.line > rng.End.Line || t.line == rng.End.Line && t.char >= rng.End.Character {
+			continue
+		}
+		tokens = append(tokens, t)
+	}
+	return encodeSemanticTokens(tokens)
+}
+
+func collectSemanticTokens(f *compiler.File) []semTok {
 	src := f.Source
 	if src == "" {
-		return []int{}
+		return nil
 	}
 	cl := newSemClassifier(f)
 	li := lineIndexOf(src)
@@ -471,6 +505,12 @@ func semanticTokensData(f *compiler.File) []int {
 		}
 		return tokens[i].char < tokens[j].char
 	})
+	return tokens
+}
+
+// encodeSemanticTokens delta-encodes sorted tokens into the LSP data
+// array (5 ints per token).
+func encodeSemanticTokens(tokens []semTok) []int {
 	data := []int{}
 	line, char := 0, 0
 	prevLine, prevChar := -1, -1

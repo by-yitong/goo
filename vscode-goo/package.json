@@ -54,6 +54,28 @@
           "description": "Goo executable; empty uses the bundled server or goo from PATH."
         }
       }
+    },
+    "commands": [
+      {
+        "command": "goo.showReferences",
+        "title": "Show References"
+      },
+      {
+        "command": "goo.runTest",
+        "title": "Run Test"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "goo.showReferences",
+          "when": "false"
+        },
+        {
+          "command": "goo.runTest",
+          "when": "false"
+        }
+      ]
     }
   },
   "dependencies": {

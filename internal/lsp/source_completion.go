@@ -82,14 +82,23 @@ func (s *Server) sourceCompletions(uri string, position sourcemap.Position, trig
 			keywords = append(keywords, "pub", "catch", "yield", "Json", "null")
 		}
 	}
+	// Structural snippets (the VS Code Go editor experience) replace
+	// the bare keyword of the same name: func expands to a scaffold,
+	// not just the word func.
+	snippets := snippetItems(ctx, decl, braceDepthAt(source, start))
+	snippetLabels := map[string]bool{}
+	for _, item := range snippets {
+		snippetLabels[text(obj(item)["label"])] = true
+	}
 	for _, name := range keywords {
-		if strings.HasPrefix(name, ctx.Query) {
+		if strings.HasPrefix(name, ctx.Query) && !snippetLabels[name] {
 			ctx.Items = append(ctx.Items, completionItem(name, name, "Go keyword", 14, ctx))
 		}
 	}
 	if decl {
 		ctx.Items = append(ctx.Items, importSnippetItems(ctx)...)
 	}
+	ctx.Items = append(ctx.Items, snippets...)
 	if hasPackage(source) && !decl {
 		for _, name := range types.Universe.Names() {
 			if strings.HasPrefix(name, ctx.Query) {
@@ -188,6 +197,61 @@ func importSnippetItems(ctx *completionContext) []any {
 			"filterText":       "ims",
 			"sortText":         "0ims",
 			"textEdit":         map[string]any{"range": ctx.Range, "newText": "import (\n\t\"$1\"\n)"},
+			"insertTextFormat": 2,
+		})
+	}
+	return items
+}
+
+type snippetDef struct {
+	prefix, detail, body string
+}
+
+// snippetItems offers the structural snippets of the Go editor
+// experience, gated by context: declaration scaffolds at the top
+// level, statement scaffolds inside a body. A snippet shows when the
+// query is a non-empty prefix of its trigger, like editor snippets.
+func snippetItems(ctx *completionContext, decl bool, depth int) []any {
+	if ctx.Query == "" {
+		return nil
+	}
+	var defs []snippetDef
+	switch {
+	case decl:
+		defs = []snippetDef{
+			{"func", "function", "func ${1:name}(${2:params}) ${3:returns} {\n\t$0\n}"},
+			{"meth", "method", "func (${1:r} ${2:Receiver}) ${3:name}(${4:params}) ${5:returns} {\n\t$0\n}"},
+			{"main", "main function", "func main() {\n\t$0\n}"},
+			{"test", "test function", "func Test${1:Name}(t *testing.T) {\n\t$0\n}"},
+			{"bench", "benchmark function", "func Benchmark${1:Name}(b *testing.B) {\n\tfor i := 0; i < b.N; i++ {\n\t\t$0\n\t}\n}"},
+			{"struct", "struct type", "type ${1:Name} struct {\n\t$0\n}"},
+			{"interface", "interface type", "type ${1:Name} interface {\n\t$0\n}"},
+		}
+	case depth > 0:
+		defs = []snippetDef{
+			{"iferr", "if err != nil", "if err != nil {\n\treturn ${1:err}\n}\n$0"},
+			{"forr", "for range", "for ${1:i}, ${2:v} := range ${3:x} {\n\t$0\n}"},
+			{"for", "for loop", "for ${1:i} := 0; ${1:i} < ${2:n}; ${1:i}++ {\n\t$0\n}"},
+			{"if", "if statement", "if ${1:cond} {\n\t$0\n}"},
+			{"ife", "if-else statement", "if ${1:cond} {\n\t$2\n} else {\n\t$0\n}"},
+			{"switch", "switch statement", "switch ${1:x} {\ncase ${2:y}:\n\t$0\n}"},
+			{"select", "select statement", "select {\ncase ${1:x}:\n\t$0\n}"},
+		}
+	default:
+		return nil
+	}
+	items := []any{}
+	for _, def := range defs {
+		if !strings.HasPrefix(def.prefix, ctx.Query) {
+			continue
+		}
+		items = append(items, map[string]any{
+			"label":            def.prefix,
+			"kind":             15,
+			"detail":           def.detail,
+			"filterText":       def.prefix,
+			"sortText":         "0" + def.prefix,
+			"textEdit":         map[string]any{"range": ctx.Range, "newText": def.body},
 			"insertTextFormat": 2,
 		})
 	}
@@ -362,11 +426,17 @@ func (s *Server) importPathCompletions(uri, source string, end int) *completionC
 		return nil
 	}
 	// Offer the whole standard library (like gopls), plus project
-	// packages and anything the engine has already loaded. Standard
-	// library paths are offered even before the file has an analysis.
+	// packages, dependency packages and anything the engine has
+	// already loaded. Standard library paths are offered even before
+	// the file has an analysis.
 	names := map[string]string{}
 	for path, name := range s.stdImportNames() {
 		names[path] = name
+	}
+	for path, name := range s.depImportNames() {
+		if names[path] == "" {
+			names[path] = name
+		}
 	}
 	paths := map[string]bool{}
 	for path := range names {
