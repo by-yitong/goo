@@ -422,3 +422,46 @@ func TestNativeCodeActionNoActions(t *testing.T) {
 		}
 	}
 }
+
+// Adding an import merges into one parenthesized block instead of
+// stacking single-line imports: no imports yet stays single-line, a
+// second import converts to a block, further imports join the block
+// in sorted position.
+func TestAddImportEditGroupsImports(t *testing.T) {
+	cases := []struct {
+		source, path, want string
+	}{
+		{
+			"package main\n\nfunc main() {}\n", "net/http",
+			"package main\n\nimport \"net/http\"\n\nfunc main() {}\n",
+		},
+		{
+			"package main\n\nimport \"fmt\"\n\nfunc main() {}\n", "net/http",
+			"package main\n\nimport (\n\t\"fmt\"\n\t\"net/http\"\n)\n\nfunc main() {}\n",
+		},
+		{
+			"package main\n\nimport \"fmt\"\nimport \"os\"\n\nfunc main() {}\n", "errors",
+			"package main\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() {}\n",
+		},
+		{
+			"package main\n\nimport (\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() {}\n", "errors",
+			"package main\n\nimport (\n\t\"errors\"\n\t\"fmt\"\n\t\"os\"\n)\n\nfunc main() {}\n",
+		},
+		{
+			"package main\n\nimport \"fmt\"\n\nfunc main() {}\n", "example.com/x/utils",
+			"package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/x/utils\"\n)\n\nfunc main() {}\n",
+		},
+	}
+	for _, tc := range cases {
+		edits := addImportEdit(tc.source, tc.path, "")
+		if len(edits) == 0 {
+			t.Fatalf("addImportEdit(%q) returned no edits", tc.path)
+		}
+		if got := applyTextEdits(t, tc.source, edits); got != tc.want {
+			t.Fatalf("addImportEdit(%q):\ngot:\n%s\nwant:\n%s", tc.path, got, tc.want)
+		}
+	}
+	if edits := addImportEdit("package main\n\nimport \"fmt\"\n\nfunc main() {}\n", "fmt", ""); edits != nil {
+		t.Fatalf("already-imported path should return nil, got %#v", edits)
+	}
+}

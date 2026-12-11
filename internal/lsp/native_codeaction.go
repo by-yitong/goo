@@ -301,7 +301,8 @@ func pathBase(path string) string {
 // Comments inside the block travel with their spec (doc above, trailing
 // on the same line) or stay at the end of the block; a comment attached
 // to a removed spec goes away with it, like goimports.
-func organizeImportEdits(f *compiler.File, source string) []any {	a, fs, _ := syntaxImports(source)
+func organizeImportEdits(f *compiler.File, source string) []any {
+	a, fs, _ := syntaxImports(source)
 	if a == nil {
 		return nil
 	}
@@ -513,57 +514,86 @@ func missingImportActions(f *compiler.File, source, uri string, diags []any) []a
 }
 
 // addImportEdit inserts an import of path (with an explicit alias when the
-// declared name differs from the last path element) into the source:
-// inside an existing parenthesized block at the sorted position, after the
-// last single-line import, or after the package clause when the file has
-// no imports yet. It returns nil when the path is already imported.
+// declared name differs from the last path element) into the source.
+// Multiple imports always live in one parenthesized block: an existing
+// block gains the spec in sorted position, existing single-line imports
+// are converted to a block, and only a file with no imports yet gets a
+// single-line import. Existing specs keep their aliases and comments;
+// the block is rendered the same way organize-imports renders it
+// (stdlib group first, blank line between groups). It returns nil when
+// the path is already imported.
 func addImportEdit(source, path, name string) []any {
-	spec := strconv.Quote(path)
+	alias := ""
 	if name != "" && name != pathBase(path) {
-		spec = name + " " + spec
+		alias = name
 	}
 	a, fs, _ := syntaxImports(source)
 	if a == nil || a.Name == nil {
 		return nil
 	}
 	tf := fs.File(a.Pos())
-	for _, im := range a.Imports {
+	var decls []*ast.GenDecl
+	for _, d := range a.Decls {
+		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.IMPORT {
+			decls = append(decls, g)
+		}
+	}
+	var allSpecs []*ast.ImportSpec
+	for _, g := range decls {
+		for _, s := range g.Specs {
+			if im, ok := s.(*ast.ImportSpec); ok {
+				allSpecs = append(allSpecs, im)
+			}
+		}
+	}
+	for _, im := range allSpecs {
 		if p, _ := strconv.Unquote(im.Path.Value); p == path {
 			return nil
 		}
 	}
-	for _, d := range a.Decls {
-		g, ok := d.(*ast.GenDecl)
-		if !ok || g.Tok != token.IMPORT || !g.Lparen.IsValid() {
+	if len(decls) == 0 {
+		nameEnd := tf.Offset(a.Name.End())
+		at := sourcemap.At(source, nameEnd)
+		rendered := renderImportDecl([]importSpec{{path: path, name: alias}}, nil)
+		// Keep exactly one blank line around the new import: when the
+		// source already has a blank line after the package clause, it
+		// becomes the blank line after the import.
+		text := "\n\n" + rendered
+		if strings.HasPrefix(source[nameEnd:], "\n\n") {
+			text = "\n\n" + strings.TrimSuffix(rendered, "\n")
+		}
+		return []any{map[string]any{"range": sourcemap.Range{Start: at, End: at}, "newText": text}}
+	}
+	docOf, lineOf, tail := importComments(source, tf, a, decls, allSpecs)
+	specs := []importSpec{}
+	for _, im := range allSpecs {
+		p, err := strconv.Unquote(im.Path.Value)
+		if err != nil {
 			continue
 		}
-		insertAt := tf.Offset(g.Rparen)
-		for _, s := range g.Specs {
-			im := s.(*ast.ImportSpec)
-			p, _ := strconv.Unquote(im.Path.Value)
-			if p > path {
-				insertAt = tf.Offset(im.Pos())
-				break
-			}
+		specName := ""
+		if im.Name != nil {
+			specName = im.Name.Name
 		}
-		text := "\t" + spec + "\n"
-		if insertAt == 0 || source[insertAt-1] != '\n' {
-			text = "\n" + text
-		}
-		return []any{editAt(source, insertAt, text)}
+		specs = append(specs, importSpec{path: p, name: specName, doc: docOf[im], line: lineOf[im]})
 	}
-	for _, d := range a.Decls {
-		if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.IMPORT {
-			return []any{editAt(source, tf.Offset(g.End()), "\nimport "+spec)}
+	specs = append(specs, importSpec{path: path, name: alias})
+	sort.SliceStable(specs, func(i, j int) bool {
+		gi, gj := importGroup(specs[i].path), importGroup(specs[j].path)
+		if gi != gj {
+			return gi < gj
 		}
+		return specs[i].path < specs[j].path
+	})
+	start := tf.Offset(decls[0].Pos())
+	end := tf.Offset(decls[len(decls)-1].End())
+	if end < len(source) && source[end] == '\n' {
+		end++
 	}
-	at := sourcemap.At(source, tf.Offset(a.Name.End()))
-	return []any{map[string]any{"range": sourcemap.Range{Start: at, End: at}, "newText": "\n\nimport " + spec + "\n"}}
-}
-
-func editAt(source string, offset int, newText string) map[string]any {
-	at := sourcemap.At(source, offset)
-	return map[string]any{"range": sourcemap.Range{Start: at, End: at}, "newText": newText}
+	return []any{map[string]any{
+		"range":   sourcemap.Range{Start: sourcemap.At(source, start), End: sourcemap.At(source, end)},
+		"newText": renderImportDecl(specs, tail),
+	}}
 }
 
 // ---------------------------------------------------------------------------

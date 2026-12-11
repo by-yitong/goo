@@ -758,20 +758,13 @@ func projectPackages(engine *compiler.Engine) map[string]string {
 	}
 	return packages
 }
+
+// sourceImport is the auto-import edit for completion: it adds path
+// through the same grouped-block rendering as the add-import quickfix,
+// so repeated auto-imports merge into one import ( ... ) block
+// instead of stacking single-line imports.
 func sourceImport(source, path string) []any {
-	fs := token.NewFileSet()
-	a, _ := parser.ParseFile(fs, "source.goo", source, parser.ImportsOnly)
-	if a == nil || a.Name == nil || !a.Name.End().IsValid() {
-		return nil
-	}
-	for _, im := range a.Imports {
-		p, _ := strconv.Unquote(im.Path.Value)
-		if p == path {
-			return nil
-		}
-	}
-	at := sourcemap.At(source, fs.File(a.Pos()).Offset(a.Name.End()))
-	return []any{map[string]any{"range": sourcemap.Range{Start: at, End: at}, "newText": "\n\nimport " + strconv.Quote(path) + "\n"}}
+	return addImportEdit(source, path, "")
 }
 
 // replaceImport rewrites the path of the import spec that brings in `bad` to
