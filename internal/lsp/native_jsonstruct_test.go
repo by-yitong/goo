@@ -23,6 +23,23 @@ func TestJSONStructAction(t *testing.T) {
 	if got != want {
 		t.Fatalf("struct decl:\n%s\nwant:\n%s", got, want)
 	}
+	// Empty object: struct Root {}, not struct Root map[string]any.
+	empty, err := parseJSONValue("{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := jsonStructDecl(empty); got != "struct Root {}" {
+		t.Fatalf("empty object decl = %q", got)
+	}
+	// Keys mapping to one field name get suffixed, tags keep the key.
+	dup, err := parseJSONValue(`{"user-id":1,"user_id":2}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDup := "struct Root {\n\tUserID int `json:\"user-id\"`\n\tUserID2 int `json:\"user_id\"`\n}"
+	if got := jsonStructDecl(dup); got != wantDup {
+		t.Fatalf("duplicate field decl:\n%s\nwant:\n%s", got, wantDup)
+	}
 	// Non-JSON selection: no action.
 	bad := "package main\n\nfunc main() {}\n"
 	rng = sourcemap.Range{Start: sourcemap.At(bad, 14), End: sourcemap.At(bad, 28)}

@@ -176,8 +176,17 @@ func jsonGoType(v *jsonValue, indent string) string {
 		}
 		var b bytes.Buffer
 		b.WriteString("struct {\n")
+		used := map[string]bool{}
 		for _, p := range v.obj {
-			fmt.Fprintf(&b, "%s\t%s %s `json:%q`\n", indent, jsonFieldName(p.key), jsonGoType(p.val, indent+"\t"), p.key)
+			// Distinct keys can map to one field name (user-id and
+			// user_id both become UserID); suffix repeats so the
+			// generated struct still compiles.
+			name := jsonFieldName(p.key)
+			for i := 2; used[name]; i++ {
+				name = fmt.Sprintf("%s%d", jsonFieldName(p.key), i)
+			}
+			used[name] = true
+			fmt.Fprintf(&b, "%s\t%s %s `json:%q`\n", indent, name, jsonGoType(p.val, indent+"\t"), p.key)
 		}
 		b.WriteString(indent + "}")
 		return b.String()
@@ -211,6 +220,11 @@ func mergeJSONObjectElements(arr []*jsonValue) *jsonValue {
 func jsonStructDecl(v *jsonValue) string {
 	if v.kind == "array" {
 		return "type Root " + jsonGoType(v, "")
+	}
+	if len(v.obj) == 0 {
+		// jsonGoType renders an empty object as map[string]any, which
+		// is right for a field but not after "struct Root".
+		return "struct Root {}"
 	}
 	return "struct Root " + strings.TrimPrefix(jsonGoType(v, ""), "struct ")
 }

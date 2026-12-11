@@ -92,8 +92,15 @@ function jsonType(value: unknown, indent: string): string {
   case 'object': {
    const entries = Object.entries(value as Record<string, unknown>);
    if (entries.length === 0) return 'map[string]any';
-   const fields = entries.map(([k, v]) =>
-    `${indent}\t${fieldName(k)} ${jsonType(v, indent + '\t')} \`json:"${k}"\``);
+   const used = new Set<string>();
+   const fields = entries.map(([k, v]) => {
+    // Distinct keys can map to one field name (user-id and user_id
+    // both become UserID); suffix repeats so the struct compiles.
+    let name = fieldName(k);
+    for (let i = 2; used.has(name); i++) name = fieldName(k) + i;
+    used.add(name);
+    return `${indent}\t${name} ${jsonType(v, indent + '\t')} \`json:"${k}"\``;
+   });
    return `struct {\n${fields.join('\n')}\n${indent}}`;
   }
   default: return 'any';
@@ -133,9 +140,13 @@ async function convertPastedJson(event: vscode.TextDocumentChangeEvent): Promise
  if (braceDepthBefore(doc.getText().slice(0, offset)) !== 0) return;
  const editor = vscode.window.visibleTextEditors.find(e => e.document === doc);
  if (!editor) return;
+ // jsonType renders an empty object as map[string]any, right for a
+ // field but not after "struct Root".
  const generated = Array.isArray(parsed)
   ? jsonType(parsed, '')
-  : jsonType(parsed, '').replace(/^struct /, '');
+  : Object.keys(parsed).length === 0
+   ? '{}'
+   : jsonType(parsed, '').replace(/^struct /, '');
  const body = (Array.isArray(parsed) ? 'type ${1:Root} ' : 'struct ${1:Root} ') +
   generated.replace(/[$}\\]/g, '\\$&') + '\n$0';
  const inserted = new vscode.Range(change.range.start,
