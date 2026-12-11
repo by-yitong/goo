@@ -451,6 +451,21 @@ func TestAddImportEditGroupsImports(t *testing.T) {
 			"package main\n\nimport \"fmt\"\n\nfunc main() {}\n", "example.com/x/utils",
 			"package main\n\nimport (\n\t\"fmt\"\n\n\t\"example.com/x/utils\"\n)\n\nfunc main() {}\n",
 		},
+		// CRLF files (Windows): the edit must consume the original
+		// CRLF and speak CRLF, or every added import grows a blank
+		// line below the block.
+		{
+			"package main\r\n\r\nimport \"fmt\"\r\n\r\nfunc main() {}\r\n", "errors",
+			"package main\r\n\r\nimport (\r\n\t\"errors\"\r\n\t\"fmt\"\r\n)\r\n\r\nfunc main() {}\r\n",
+		},
+		{
+			"package main\r\n\r\nimport (\r\n\t\"fmt\"\r\n)\r\n\r\nfunc main() {}\r\n", "errors",
+			"package main\r\n\r\nimport (\r\n\t\"errors\"\r\n\t\"fmt\"\r\n)\r\n\r\nfunc main() {}\r\n",
+		},
+		{
+			"package main\r\n\r\nfunc main() {}\r\n", "net/http",
+			"package main\r\n\r\nimport \"net/http\"\r\n\r\nfunc main() {}\r\n",
+		},
 	}
 	for _, tc := range cases {
 		edits := addImportEdit(tc.source, tc.path, "")

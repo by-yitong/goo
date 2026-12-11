@@ -383,24 +383,46 @@ func organizeImportEdits(f *compiler.File, source string) []any {
 	start := tf.Offset(decls[0].Pos())
 	declEnd := tf.Offset(decls[len(decls)-1].End())
 	end := declEnd
-	replacement := renderImportDecl(desired, tail)
+	replacement := withLineEnding(renderImportDecl(desired, tail), lineEndingOf(source))
 	if replacement == "" {
 		// The whole block goes away: swallow the blank lines around it
 		// (only whole blank lines, never the newline that ends the
 		// previous line) and keep a single newline.
-		for start >= 2 && source[start-1] == '\n' && source[start-2] == '\n' {
-			start--
+		for {
+			i := start
+			if i >= 2 && source[i-2:i] == "\r\n" {
+				i -= 2
+			} else if i >= 1 && source[i-1] == '\n' {
+				i--
+			} else {
+				break
+			}
+			j := i
+			if j >= 2 && source[j-2:j] == "\r\n" {
+				j -= 2
+			} else if j >= 1 && source[j-1] == '\n' {
+				j--
+			} else {
+				break
+			}
+			start = i
 		}
-		for end < len(source) && source[end] == '\n' {
-			end++
+		for end < len(source) {
+			next := consumeNewline(source, end)
+			if next == end {
+				break
+			}
+			end = next
 		}
 		if end > declEnd {
-			end--
+			if end >= 2 && source[end-2:end] == "\r\n" {
+				end -= 2
+			} else {
+				end--
+			}
 		}
 	} else {
-		if end < len(source) && source[end] == '\n' {
-			end++
-		}
+		end = consumeNewline(source, end)
 	}
 	return []any{map[string]any{
 		"range":   sourcemap.Range{Start: sourcemap.At(source, start), End: sourcemap.At(source, end)},
@@ -518,6 +540,34 @@ func missingImportActions(f *compiler.File, source, uri string, diags []any) []a
 	return actions
 }
 
+// lineEndingOf returns the file's line ending. Import edits must speak
+// the file's own ending: on Windows (CRLF) an LF-only edit leaves the
+// original CRLF behind and grows a blank line on every import.
+func lineEndingOf(source string) string {
+	if strings.Contains(source, "\r\n") {
+		return "\r\n"
+	}
+	return "\n"
+}
+
+func withLineEnding(text, eol string) string {
+	if eol == "\n" {
+		return text
+	}
+	return strings.ReplaceAll(text, "\n", eol)
+}
+
+// consumeNewline advances end past one line ending (LF or CRLF) at end.
+func consumeNewline(source string, end int) int {
+	if end+1 < len(source) && source[end] == '\r' && source[end+1] == '\n' {
+		return end + 2
+	}
+	if end < len(source) && source[end] == '\n' {
+		return end + 1
+	}
+	return end
+}
+
 // addImportEdit inserts an import of path (with an explicit alias when the
 // declared name differs from the last path element) into the source.
 // Multiple imports always live in one parenthesized block: an existing
@@ -559,13 +609,14 @@ func addImportEdit(source, path, name string) []any {
 	if len(decls) == 0 {
 		nameEnd := tf.Offset(a.Name.End())
 		at := sourcemap.At(source, nameEnd)
-		rendered := renderImportDecl([]importSpec{{path: path, name: alias}}, nil)
+		eol := lineEndingOf(source)
+		rendered := withLineEnding(renderImportDecl([]importSpec{{path: path, name: alias}}, nil), eol)
 		// Keep exactly one blank line around the new import: when the
 		// source already has a blank line after the package clause, it
 		// becomes the blank line after the import.
-		text := "\n\n" + rendered
-		if strings.HasPrefix(source[nameEnd:], "\n\n") {
-			text = "\n\n" + strings.TrimSuffix(rendered, "\n")
+		text := eol + eol + rendered
+		if strings.HasPrefix(source[nameEnd:], eol+eol) {
+			text = eol + eol + strings.TrimSuffix(rendered, eol)
 		}
 		return []any{map[string]any{"range": sourcemap.Range{Start: at, End: at}, "newText": text}}
 	}
@@ -591,13 +642,10 @@ func addImportEdit(source, path, name string) []any {
 		return specs[i].path < specs[j].path
 	})
 	start := tf.Offset(decls[0].Pos())
-	end := tf.Offset(decls[len(decls)-1].End())
-	if end < len(source) && source[end] == '\n' {
-		end++
-	}
+	end := consumeNewline(source, tf.Offset(decls[len(decls)-1].End()))
 	return []any{map[string]any{
 		"range":   sourcemap.Range{Start: sourcemap.At(source, start), End: sourcemap.At(source, end)},
-		"newText": renderImportDecl(specs, tail),
+		"newText": withLineEnding(renderImportDecl(specs, tail), lineEndingOf(source)),
 	}}
 }
 

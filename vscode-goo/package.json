@@ -22,6 +22,14 @@
     "test:editor": "npm run compile && node test/run.cjs"
   },
   "contributes": {
+    "configurationDefaults": {
+      "[goo]": {
+        "editor.formatOnSave": true,
+        "editor.codeActionsOnSave": {
+          "source.organizeImports": "explicit"
+        }
+      }
+    },
     "languages": [
       {
         "id": "goo",
