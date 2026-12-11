@@ -34,9 +34,10 @@ func structTagCompletions(source string, end int) *completionContext {
 	if i := strings.LastIndex(tag, `:"`); i >= 0 && !strings.Contains(tag[i+2:], `"`) {
 		typed := tag[i+2:]
 		ctx := &completionContext{
-			Query: typed,
-			Range: sourcemap.Range{Start: sourcemap.At(source, tagStart+i+2), End: sourcemap.At(source, end)},
-			Items: []any{},
+			Query:      typed,
+			Range:      sourcemap.Range{Start: sourcemap.At(source, tagStart+i+2), End: sourcemap.At(source, end)},
+			Items:      []any{},
+			Incomplete: true,
 		}
 		for _, v := range []struct{ value, detail string }{
 			{camel, "json 字段名"},
@@ -45,7 +46,7 @@ func structTagCompletions(source string, end int) *completionContext {
 			{"-", "不序列化"},
 		} {
 			if strings.HasPrefix(v.value, typed) {
-				ctx.Items = append(ctx.Items, completionItem(v.value, v.value, v.detail, 10, ctx))
+				ctx.Items = append(ctx.Items, tagItem(v.value, v.detail, len(ctx.Items), ctx))
 			}
 		}
 		return ctx
@@ -57,9 +58,10 @@ func structTagCompletions(source string, end int) *completionContext {
 		typed = tag[i+1:]
 	}
 	ctx := &completionContext{
-		Query: typed,
-		Range: sourcemap.Range{Start: sourcemap.At(source, end-len(typed)), End: sourcemap.At(source, end)},
-		Items: []any{},
+		Query:      typed,
+		Range:      sourcemap.Range{Start: sourcemap.At(source, end-len(typed)), End: sourcemap.At(source, end)},
+		Items:      []any{},
+		Incomplete: true,
 	}
 	for _, kv := range []struct{ text, detail string }{
 		{`json:"` + camel + `"`, "json 字段名"},
@@ -71,7 +73,7 @@ func structTagCompletions(source string, end int) *completionContext {
 		{`form:"` + snake + `"`, "表单字段名"},
 	} {
 		if strings.HasPrefix(kv.text, typed) {
-			ctx.Items = append(ctx.Items, completionItem(kv.text, kv.text, kv.detail, 10, ctx))
+			ctx.Items = append(ctx.Items, tagItem(kv.text, kv.detail, len(ctx.Items), ctx))
 		}
 	}
 	return ctx
@@ -117,4 +119,14 @@ func splitFieldWords(field string) []string {
 		}
 	}
 	return append(words, string(runes[start:]))
+}
+
+// tagItem builds one tag completion in list order: the plain
+// json:"name" first, not whatever alphabetical order makes of
+// json:"-" vs json:"nick".
+func tagItem(label, detail string, order int, ctx *completionContext) any {
+	item := obj(completionItem(label, label, detail, 10, ctx))
+	item["filterText"] = label
+	item["sortText"] = string(rune('0' + order))
+	return item
 }

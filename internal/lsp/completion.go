@@ -21,6 +21,10 @@ type completionContext struct {
 	// Next is the byte right after the caret, so function
 	// completions know whether a call paren is already there.
 	Next byte
+	// Incomplete asks the client to re-query on each keystroke
+	// instead of filtering client-side (struct tags, where typing
+	// happens inside a string and quick suggestions are off).
+	Incomplete bool
 }
 
 func identifierStart(src string, end int) int {

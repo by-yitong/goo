@@ -45,7 +45,7 @@ func nativeCompletion(s *Server, m Message) (bool, error) {
 	sort.SliceStable(items, func(i, j int) bool {
 		return text(obj(items[i])["sortText"]) < text(obj(items[j])["sortText"])
 	})
-	err := s.replyResult(m, map[string]any{"isIncomplete": false, "items": items})
+	err := s.replyResult(m, map[string]any{"isIncomplete": ctx.Incomplete, "items": items})
 	return true, err
 }
 
