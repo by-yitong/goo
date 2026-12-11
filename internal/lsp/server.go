@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/types"
 	"goo/internal/compiler"
 	jsonrt "goo/internal/jsonrt"
 	"goo/internal/project"
@@ -20,20 +21,20 @@ import (
 )
 
 type Server struct {
-	mu              sync.Mutex
-	AnalysisCancel  context.CancelFunc
-	AnalysisVersion int
-	AnalysisPending bool
-	Pending         []Message
-	Closing         bool
-	Root            string
-	Pruned          bool
-	AnalysisDirty   bool
+	mu               sync.Mutex
+	AnalysisCancel   context.CancelFunc
+	AnalysisVersion  int
+	AnalysisPending  bool
+	Pending          []Message
+	Closing          bool
+	Root             string
+	Pruned           bool
+	AnalysisDirty    bool
 	AnalyzedVersions map[string]int
-	DiagSource      map[string]string
-	DiagFormat      map[string][]any
-	Documents       map[string]string
-	Outputs         map[string]*compiler.Output
+	DiagSource       map[string]string
+	DiagFormat       map[string][]any
+	Documents        map[string]string
+	Outputs          map[string]*compiler.Output
 	// LastErrors is the latest analysis's Result.Errors, kept so pull
 	// diagnostics can answer from it without re-running the check.
 	LastErrors []error
@@ -42,12 +43,20 @@ type Server struct {
 	// directory scans) survive across analyses, so fmt and its
 	// transitive deps are type-checked once, not once per keystroke.
 	// Each analysis swaps its own overlay in (see CompileContext).
-	loader *compiler.PackageLoader
-	Open       map[string]bool
-	Versions   map[string]int
+	loader      *compiler.PackageLoader
+	Open        map[string]bool
+	Versions    map[string]int
 	ResolveURIs map[string]string
-	Client     *Writer
-	Log        *log.Logger
+	Client      *Writer
+	Log         *log.Logger
+	// stdImports caches the standard library import paths and package
+	// names (from `go list std`) for import completion, loaded once.
+	stdImports       map[string]string
+	stdImportsLoaded bool
+	// stdPackages caches standard library packages loaded on demand
+	// (via go/importer) for auto-import member completion.
+	stdPackages map[string]*types.Package
+	stdImporter types.Importer
 }
 
 func New(w io.Writer) *Server {

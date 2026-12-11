@@ -140,6 +140,15 @@ func requireLabel(t *testing.T, items []any, label string) {
 	}
 	t.Fatalf("missing completion %q: %#v", label, items)
 }
+func requireLabelPrefix(t *testing.T, items []any, prefix string) {
+	t.Helper()
+	for _, item := range items {
+		if strings.HasPrefix(text(obj(item)["label"]), prefix) {
+			return
+		}
+	}
+	t.Fatalf("missing completion with prefix %q: %#v", prefix, items)
+}
 
 func assertDefinitionSource(t *testing.T, message Message, uri, want, source string) {
 	t.Helper()
@@ -192,14 +201,76 @@ func TestGoKeywordCompletionsWhileTyping(t *testing.T) {
 	// them to the Go extension); only the .goo side is tested here.
 	c := testClient(t)
 	uri := c.open("editing.goo", "pac")
+	// Typing the package clause offers the whole clause, gopls-style
+	// ("package <dirname>", "package <dirname>_test", "package main");
+	// the temp dir name sanitizes away here, leaving "package main".
+	requireLabelPrefix(t, c.complete(uri, "pac"), "package ")
 	for i, tc := range []struct{ source, want string }{
-		{"pac", "package"},
 		{"package main\nfu", "func"},
 		{"package main\nfunc value() str", "string"},
 		{"package main\nfunc value() string { ret", "return"},
 	} {
 		c.change(uri, tc.source, i+2)
 		requireLabel(t, c.complete(uri, tc.source), tc.want)
+	}
+}
+
+// Package clause and import completion follow gopls: the clause is
+// suggested from the directory name, top-level completion offers only
+// declaration keywords plus the im/ims import snippets, and import is
+// not suggested inside a function body.
+func TestPackageClauseAndImportCompletion(t *testing.T) {
+	c := testClient(t)
+	labels := func(items []any) []string {
+		out := []string{}
+		for _, item := range items {
+			out = append(out, text(obj(item)["label"]))
+		}
+		return out
+	}
+	uri := c.open("utils/aa.goo", "pac")
+	if got := labels(c.complete(uri, "pac")); strings.Join(got, ",") != "package utils,package utils_test,package main" {
+		t.Fatalf("package clause completion = %v", got)
+	}
+	c.change(uri, "package utils\n\nim", 2)
+	if got := labels(c.complete(uri, "package utils\n\nim")); strings.Join(got, ",") != "im,import,ims" {
+		t.Fatalf("top-level im completion = %v", got)
+	}
+	c.change(uri, "package utils\n\n", 3)
+	for _, label := range labels(c.complete(uri, "package utils\n\n")) {
+		if label == "imag" || label == "if" || label == "return" {
+			t.Fatalf("top-level completion leaked %q", label)
+		}
+	}
+	inner := "package utils\n\nfunc main() {\n\tim"
+	c.change(uri, inner, 4)
+	for _, label := range labels(c.complete(uri, inner)) {
+		if label == "import" || label == "im" || label == "ims" {
+			t.Fatalf("in-function completion leaked %q", label)
+		}
+	}
+	requireLabel(t, c.complete(uri, inner), "imag")
+	// Import path completion covers the whole standard library, not
+	// just packages the engine has already loaded.
+	imp := "package utils\n\nimport \"net/ht"
+	c.change(uri, imp, 5)
+	requireLabel(t, c.complete(uri, imp), "net/http")
+	// An unimported standard library selector completes its members
+	// and carries the import edit, like gopls auto-import.
+	auto := "package utils\n\nfunc main() {\n\thttp."
+	c.change(uri, auto, 6)
+	items := c.complete(uri, auto)
+	requireLabel(t, items, "Get")
+	foundEdit := false
+	for _, item := range items {
+		if text(obj(item)["label"]) == "Get" {
+			if edits, ok := obj(item)["additionalTextEdits"].([]any); ok && len(edits) > 0 {
+				foundEdit = true
+			}
+		}
+	}
+	if !foundEdit {
+		t.Fatalf("auto-import completion for http.Get has no import edit: %#v", items)
 	}
 }
 
