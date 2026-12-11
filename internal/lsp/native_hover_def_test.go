@@ -484,6 +484,21 @@ func TestNativeBuiltinHoverDefinition(t *testing.T) {
 	}
 }
 
+// The error interface's Error method is a universe object declared
+// inside the interface in builtin.go; the index must include it or
+// definition on err.Error() goes nowhere.
+func TestBuiltinIndexInterfaceMethod(t *testing.T) {
+	src := "package builtin\n\ntype error interface {\n\tError() string\n}\n"
+	idx := parseBuiltinIndex(src, "builtin.go")
+	b := idx.lookup("Error")
+	if b == nil {
+		t.Fatalf("Error method not indexed: %#v", idx.byName)
+	}
+	if src[b.SelStart:b.SelEnd] != "Error" || b.Detail != "func (error) Error() string" {
+		t.Fatalf("Error decl = %+v", b)
+	}
+}
+
 // TestNativeCompositeLiteralFieldTags: every composite-literal field-key
 // shape answers natively — same-package, cross-package pub (dot-imported
 // and qualified), Go same-directory and subpackage structs, generic

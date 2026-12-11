@@ -729,6 +729,22 @@ func parseBuiltinIndex(source, path string) *builtinIndex {
 				switch s := spec.(type) {
 				case *ast.TypeSpec:
 					add(s.Name.Name, "type "+s.Name.Name+" "+renderGoExpr(fset, s.Type), nativeDocText(s.Doc, d.Doc), s.Name)
+					// Interface methods (error.Error) are universe
+					// objects too; index them so definition/hover on
+					// err.Error() lands in builtin.go.
+					if iface, ok := s.Type.(*ast.InterfaceType); ok && iface.Methods != nil {
+						for _, field := range iface.Methods.List {
+							ft, ok := field.Type.(*ast.FuncType)
+							if !ok {
+								continue
+							}
+							params := goParamsStr(fset, ft.Params)
+							results, _ := goResults(fset, ft.Results)
+							for _, name := range field.Names {
+								add(name.Name, "func ("+s.Name.Name+") "+name.Name+"("+params+")"+results, nativeDocText(field.Doc, field.Comment), name)
+							}
+						}
+					}
 				case *ast.ValueSpec:
 					kind := "var"
 					if d.Tok == token.CONST {
