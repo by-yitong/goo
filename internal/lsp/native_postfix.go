@@ -68,7 +68,7 @@ func (s *Server) varPostfixItem(uri, source string, start, end int, position sou
 	for i, n := range names {
 		decl[i] = "${" + strconv.Itoa(i+1) + ":" + n + "}"
 	}
-	return map[string]any{
+	item := map[string]any{
 		"label":            "var",
 		"kind":             15,
 		"detail":           "声明变量",
@@ -78,6 +78,10 @@ func (s *Server) varPostfixItem(uri, source string, start, end int, position sou
 		"textEdit":         map[string]any{"range": sourcemap.Range{Start: sourcemap.At(source, exprStart), End: position}, "newText": "var " + strings.Join(decl, ", ") + " = " + exprText},
 		"insertTextFormat": 2,
 	}
+	if edits := s.postfixImportEdits(source, expr, file); len(edits) > 0 {
+		item["additionalTextEdits"] = edits
+	}
+	return item
 }
 
 // exprTypeAt returns the analysed type of the expression ending at
@@ -110,6 +114,28 @@ func (s *Server) varTupleTypes(uri string, dot int) []types.Type {
 	return out
 }
 
+// postfixImportEdits adds the import when a postfix expansion calls
+// into an unimported standard package (`io.ReadAll(...).catch` with
+// no io import yet), mirroring member auto-import.
+func (s *Server) postfixImportEdits(source string, expr ast.Expr, file *ast.File) []any {
+	call, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok || (file != nil && importNamesOf(file)[pkg.Name]) {
+		return nil
+	}
+	if path, ok := s.stdPathForName(pkg.Name); ok {
+		return sourceImport(source, path)
+	}
+	return nil
+}
+
 // catchPostfixItem returns the `.catch` postfix completion item when
 // the caret sits after `.catch` (or a prefix of it, or just `.`) on a
 // standalone call statement: `io.ReadAll(body).catch` expands to
@@ -124,7 +150,7 @@ func (s *Server) catchPostfixItem(uri, source string, start, end int, position s
 	if dot < 0 || dot >= len(source) || source[dot] != '.' {
 		return nil
 	}
-	expr, exprStart, exprEnd, _ := varStatementExpr(source, dot, end)
+	expr, exprStart, exprEnd, file := varStatementExpr(source, dot, end)
 	call, ok := expr.(*ast.CallExpr)
 	if !ok {
 		return nil
@@ -145,7 +171,7 @@ func (s *Server) catchPostfixItem(uri, source string, start, end int, position s
 	if query != "" {
 		sortText = "0catch"
 	}
-	return map[string]any{
+	item := map[string]any{
 		"label":            "catch",
 		"kind":             15,
 		"detail":           "catch 错误",
@@ -155,6 +181,10 @@ func (s *Server) catchPostfixItem(uri, source string, start, end int, position s
 		"textEdit":         map[string]any{"range": sourcemap.Range{Start: sourcemap.At(source, exprStart), End: position}, "newText": "${1:" + name + "} := " + exprText + " catch (${2:err}) {\n\t$0\n}"},
 		"insertTextFormat": 2,
 	}
+	if edits := s.postfixImportEdits(source, expr, file); len(edits) > 0 {
+		item["additionalTextEdits"] = edits
+	}
+	return item
 }
 
 // varStatementExpr parses the source with the `.var` suffix (dot..end)

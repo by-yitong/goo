@@ -159,4 +159,17 @@ func TestNativeVarPostfix(t *testing.T) {
 		t.Fatalf("catch postfix completion lost catch: %#v", n)
 	}
 	checkSnippet(t, src, catchItem, "${1:all} := io.ReadAll(res) catch (${2:err}) {\n\t$0\n}", "io.ReadAll(res).catch")
+
+	// Partial query with the package not imported yet: still offered,
+	// and accepting it adds the import.
+	src = "package main\n\nimport \"net/http\"\n\nfunc 获取数据() (string, error) {\n\tres := http.Get(\"\") catch (err) {\n\t\tyield \"\", err\n\t}\n\tdefer res.Body.Close()\n\tio.ReadAll(res.Body).cat\n\treturn \"工具数据\", nil\n}\n"
+	n = complete(31, src, "io.ReadAll(res.Body).cat")
+	catchItem, ok = completionLabels(n)["catch"]
+	if !ok {
+		t.Fatalf("catch postfix lost catch for unimported io: %#v", n)
+	}
+	edits, _ := catchItem["additionalTextEdits"].([]any)
+	if len(edits) != 1 || !strings.Contains(text(obj(edits[0])["newText"]), "\"io\"") {
+		t.Fatalf("catch postfix additionalTextEdits = %#v, want io import", catchItem["additionalTextEdits"])
+	}
 }
