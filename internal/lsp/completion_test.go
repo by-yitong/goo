@@ -61,7 +61,7 @@ func TestImportPathCompletions(t *testing.T) {
 	mainURI := uris["main.goo"]
 	mainSource := "package main\nimport \"uti\"\nfunc main(){}\n"
 	at := strings.Index(mainSource, "uti") + len("uti")
-	ctx := s.sourceCompletions(mainURI, sourcemap.At(mainSource, at))
+	ctx := s.sourceCompletions(mainURI, sourcemap.At(mainSource, at), "")
 	item := findLabel(t, ctx, "example.com/imports/utils")
 	if got := text(obj(obj(item)["textEdit"])["newText"]); got != "example.com/imports/utils" {
 		t.Fatalf("import insertion: %q", got)
@@ -70,13 +70,13 @@ func TestImportPathCompletions(t *testing.T) {
 	empty := "package main\nimport \"\"\nfunc main(){}\n"
 	s.Documents[Path(mainURI)] = empty
 	at = strings.Index(empty, "\"\"") + 1
-	ctx = s.sourceCompletions(mainURI, sourcemap.At(empty, at))
+	ctx = s.sourceCompletions(mainURI, sourcemap.At(empty, at), "")
 	findLabel(t, ctx, "example.com/imports/utils")
 	// A string that is not an import path gets no import completions.
 	plain := "package main\nvar x = \"uti\"\n"
 	s.Documents[Path(mainURI)] = plain
 	at = strings.Index(plain, "uti") + len("uti")
-	ctx = s.sourceCompletions(mainURI, sourcemap.At(plain, at))
+	ctx = s.sourceCompletions(mainURI, sourcemap.At(plain, at), "")
 	for _, item := range ctx.Items {
 		if strings.Contains(text(obj(item)["label"]), "example.com/imports/utils") {
 			t.Fatalf("import completion leaked into a plain string: %#v", ctx.Items)
@@ -86,7 +86,7 @@ func TestImportPathCompletions(t *testing.T) {
 	block := "package main\nimport (\n\"uti\"\n)\nfunc main(){}\n"
 	s.Documents[Path(mainURI)] = block
 	at = strings.Index(block, "uti") + len("uti")
-	ctx = s.sourceCompletions(mainURI, sourcemap.At(block, at))
+	ctx = s.sourceCompletions(mainURI, sourcemap.At(block, at), "")
 	findLabel(t, ctx, "example.com/imports/utils")
 }
 
@@ -100,21 +100,21 @@ func TestPublicTypeCompletions(t *testing.T) {
 	// The exported type appears under its source name, not Goo_工具, and
 	// the exported variable and constant complete the same way.
 	at := strings.Index(main, "utils.") + len("utils.")
-	ctx := s.sourceCompletions(uris["main.goo"], sourcemap.At(main, at))
+	ctx := s.sourceCompletions(uris["main.goo"], sourcemap.At(main, at), "")
 	findLabel(t, ctx, "工具")
 	findLabel(t, ctx, "计数")
 	findLabel(t, ctx, "限额")
 	// The exported type's field completes under its source name, not
 	// Goo_名字.
 	at = strings.Index(main, "t.问好") + len("t.")
-	ctx = s.sourceCompletions(uris["main.goo"], sourcemap.At(main, at))
+	ctx = s.sourceCompletions(uris["main.goo"], sourcemap.At(main, at), "")
 	findLabel(t, ctx, "名字")
 	findLabel(t, ctx, "问好")
 	// A method on the exported type offers its named arguments. The engine
 	// table keys methods by the generated receiver name (Goo_工具), because
 	// that is the name type information carries.
 	at = strings.Index(main, "ch)") + len("ch")
-	ctx = s.sourceCompletions(uris["main.goo"], sourcemap.At(main, at))
+	ctx = s.sourceCompletions(uris["main.goo"], sourcemap.At(main, at), "")
 	item := findLabel(t, ctx, "称呼")
 	if got := text(obj(obj(item)["textEdit"])["newText"]); got != "称呼: " {
 		t.Fatalf("named argument insertion: %q", got)
@@ -127,7 +127,7 @@ func TestMethodNamedArgumentCompletions(t *testing.T) {
 	})
 	source := "package main\ntype Tool struct{}\nfunc (t Tool) 绘制线条({线条颜色 string = \"black\"}) {}\nfunc main(){\n var tool Tool\n tool.绘制线条(xty)\n}\n"
 	at := strings.Index(source, "xty") + len("xty")
-	ctx := s.sourceCompletions(uris["main.goo"], sourcemap.At(source, at))
+	ctx := s.sourceCompletions(uris["main.goo"], sourcemap.At(source, at), "")
 	item := findLabel(t, ctx, "线条颜色")
 	if got := text(obj(obj(item)["textEdit"])["newText"]); got != "线条颜色: " {
 		t.Fatalf("named argument insertion: %q", got)
@@ -141,7 +141,7 @@ func TestPackageMemberFallbackForWrongImport(t *testing.T) {
 	})
 	source := "package main\nimport \"utils\"\nfunc main(){utils."
 	at := len(source)
-	ctx := s.sourceCompletions(uris["main.goo"], sourcemap.At(source, at))
+	ctx := s.sourceCompletions(uris["main.goo"], sourcemap.At(source, at), "")
 	item := findLabel(t, ctx, "获取数据")
 	edits, _ := obj(item)["additionalTextEdits"].([]any)
 	if len(edits) == 0 {

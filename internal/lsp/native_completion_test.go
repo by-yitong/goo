@@ -231,3 +231,109 @@ func TestNativeCompletionStdlibMembers(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeCompletionIncrementalDot(t *testing.T) {
+	// The editor types "." as an incremental didChange (a range plus
+	// one character), not as full text in didOpen: the member completion
+	// must still see the dot. Covers both LF and CRLF documents — the
+	// Windows case is CRLF.
+	for _, crlf := range []bool{false, true} {
+		name := "LF"
+		if crlf {
+			name = "CRLF"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/crlf\n\ngo 1.27\n"), 0644)
+			main := filepath.Join(dir, "main.goo")
+			lfSrc := "package main\n\nimport \"fmt\"\n\nfunc main() {\n\tfmt\n}\n"
+			src := lfSrc
+			if crlf {
+				src = strings.ReplaceAll(lfSrc, "\n", "\r\n")
+			}
+			os.WriteFile(main, []byte(src), 0644)
+			uri := URI(main)
+			c := startNativeTestServer(t, dir)
+			defer c.close()
+			c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": uri, "languageId": "goo", "version": 1, "text": src}})
+			// Type "." after fmt: line 5 (0-based), character 4 (tab + fmt).
+			pos := map[string]any{"line": 5, "character": 4}
+			c.send(0, "textDocument/didChange", map[string]any{
+				"textDocument":   map[string]any{"uri": uri, "version": 2},
+				"contentChanges": []any{map[string]any{"range": map[string]any{"start": pos, "end": pos}, "text": "."}},
+			})
+			n := c.request(t, 10, "textDocument/completion", map[string]any{
+				"textDocument": map[string]any{"uri": uri},
+				"position":     map[string]any{"line": 5, "character": 5},
+				"context":      map[string]any{"triggerKind": 2, "triggerCharacter": "."},
+			})
+			if n["error"] != nil {
+				t.Fatalf("completion error: %#v", n)
+			}
+			if _, ok := completionLabels(n)["Println"]; !ok {
+				t.Fatalf("incremental fmt. completion lost Println (%s): %#v", name, n)
+			}
+		})
+	}
+}
+
+func TestNativeCompletionBasicTyping(t *testing.T) {
+	// The real examples/basic file (Json literal, catch/yield, trailing
+	// block, named args), typed keystroke by keystroke the way VS Code
+	// sends it: Enter, Tab, f, m, t, ., then completion after the dot.
+	src, err := os.ReadFile(filepath.Join("..", "..", "examples", "basic", "main.goo"))
+	if err != nil {
+		t.Skip("examples/basic/main.goo not present: " + err.Error())
+	}
+	utilsSrc, err := os.ReadFile(filepath.Join("..", "..", "examples", "basic", "utils", "utils.goo"))
+	if err != nil {
+		t.Skip("examples/basic/utils/utils.goo not present: " + err.Error())
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module basic\n\ngo 1.27.4\n"), 0644)
+	os.MkdirAll(filepath.Join(dir, "utils"), 0755)
+	os.WriteFile(filepath.Join(dir, "main.goo"), src, 0644)
+	os.WriteFile(filepath.Join(dir, "utils", "utils.goo"), utilsSrc, 0644)
+	mainURI := URI(filepath.Join(dir, "main.goo"))
+	utilsURI := URI(filepath.Join(dir, "utils", "utils.goo"))
+	c := startNativeTestServer(t, dir)
+	defer c.close()
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": utilsURI, "languageId": "goo", "version": 1, "text": string(utilsSrc)}})
+	c.send(0, "textDocument/didOpen", map[string]any{"textDocument": map[string]any{"uri": mainURI, "languageId": "goo", "version": 1, "text": string(src)}})
+	lines := strings.Split(string(src), "\n")
+	stmtLine := -1
+	for i, ln := range lines {
+		if strings.Contains(ln, "utils.获取数据()") {
+			stmtLine = i
+		}
+	}
+	if stmtLine < 0 {
+		t.Fatal("statement line not found")
+	}
+	line, char := stmtLine, len([]rune(lines[stmtLine]))
+	version := 1
+	for _, s := range []string{"\n", "\t", "f", "m", "t", "."} {
+		version++
+		pos := map[string]any{"line": line, "character": char}
+		c.send(0, "textDocument/didChange", map[string]any{
+			"textDocument":   map[string]any{"uri": mainURI, "version": version},
+			"contentChanges": []any{map[string]any{"range": map[string]any{"start": pos, "end": pos}, "text": s}},
+		})
+		if s == "\n" {
+			line, char = line+1, 0
+		} else {
+			char++
+		}
+	}
+	n := c.request(t, 101, "textDocument/completion", map[string]any{
+		"textDocument": map[string]any{"uri": mainURI},
+		"position":     map[string]any{"line": line, "character": char},
+		"context":      map[string]any{"triggerKind": 2, "triggerCharacter": "."},
+	})
+	if n["error"] != nil {
+		t.Fatalf("completion error: %#v", n)
+	}
+	if _, ok := completionLabels(n)["Println"]; !ok {
+		t.Fatalf("real-basic fmt. completion lost Println: %#v", n)
+	}
+}

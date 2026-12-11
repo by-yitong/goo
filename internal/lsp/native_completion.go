@@ -21,7 +21,7 @@ func init() {
 func nativeCompletion(s *Server, m Message) (bool, error) {
 	params := obj(m["params"])
 	uri := text(obj(params["textDocument"])["uri"])
-	ctx := s.sourceCompletions(uri, decodePosition(params["position"]))
+	ctx := s.sourceCompletions(uri, decodePosition(params["position"]), text(obj(params["context"])["triggerCharacter"]))
 	if ctx == nil {
 		return false, nil
 	}

@@ -300,7 +300,7 @@ func TestCompletionAfterClosedStringOrComment(t *testing.T) {
 	uri := URI(filepath.Join(t.TempDir(), "main.goo"))
 	for _, source := range []string{"package main\nvar x = \"str\" + ", "package main\n// foo\n", "package main\n/* fu */ "} {
 		s.Documents[Path(uri)] = source
-		ctx := s.sourceCompletions(uri, sourcemap.At(source, len(source)))
+		ctx := s.sourceCompletions(uri, sourcemap.At(source, len(source)), "")
 		if len(ctx.Items) == 0 {
 			t.Fatalf("no completion after closed text: %s", source)
 		}
@@ -312,7 +312,7 @@ func TestNoKeywordCompletionsInStringsOrComments(t *testing.T) {
 	uri := URI(filepath.Join(t.TempDir(), "main.goo"))
 	for _, source := range []string{"package main\n// ret", "package main\nvar x = \"str", "package main\n/* fu"} {
 		s.Documents[Path(uri)] = source
-		ctx := s.sourceCompletions(uri, sourcemap.At(source, len(source)))
+		ctx := s.sourceCompletions(uri, sourcemap.At(source, len(source)), "")
 		if len(ctx.Items) != 0 {
 			t.Fatalf("completion inside text: %s %#v", source, ctx.Items)
 		}

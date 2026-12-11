@@ -15,7 +15,12 @@ import (
 
 // Source candidates remain available before the parser has a complete package,
 // and while generated formatting has removed the unfinished token at the caret.
-func (s *Server) sourceCompletions(uri string, position sourcemap.Position) *completionContext {
+// triggerChar is the completion trigger character the client sent ("" when
+// the request was invoked manually or has no context): when it is "." but
+// the server's copy of the document has no dot before the cursor, the
+// document the server holds is stale (a didChange never landed), so say
+// so instead of silently returning keyword completions.
+func (s *Server) sourceCompletions(uri string, position sourcemap.Position, triggerChar string) *completionContext {
 	source := s.source(uri)
 	end := sourcemap.Offset(source, position)
 	start := identifierStart(source, end)
@@ -30,6 +35,9 @@ func (s *Server) sourceCompletions(uri string, position sourcemap.Position) *com
 		ctx.Items = append(ctx.Items, checked.Items...)
 	}
 	member := start > 0 && source[start-1] == '.'
+	if triggerChar == "." && !member {
+		s.Log.Printf("completion dot trigger but no dot in source: end=%d start=%d sourceLen=%d", end, start, len(source))
+	}
 	if member {
 		s.packageMembers(uri, source, start, ctx)
 		if item := s.varPostfixItem(uri, source, start, end, position, ctx); item != nil {

@@ -138,7 +138,7 @@ func (s *Server) emptySourceReply(message Message, method, uri string, params ma
 	var result any
 	switch method {
 	case "textDocument/completion":
-		result = mergeCompletion(nil, s.sourceCompletions(uri, decodePosition(params["position"])))
+		result = mergeCompletion(nil, s.sourceCompletions(uri, decodePosition(params["position"]), ""))
 	case "textDocument/semanticTokens/full":
 		result = map[string]any{"data": []any{}}
 	case "textDocument/documentSymbol", "textDocument/inlayHint", "textDocument/codeAction", "textDocument/foldingRange", "textDocument/documentHighlight", "textDocument/references":
