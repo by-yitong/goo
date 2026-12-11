@@ -145,4 +145,18 @@ func TestNativeVarPostfix(t *testing.T) {
 	if _, ok := completionLabels(n)["var"]; ok {
 		t.Fatalf("var postfix offered in a return: %#v", n)
 	}
+
+	// Multi-value call: one variable per value, error named err.
+	src = "package main\n\nimport \"net/http\"\n\nfunc main() {\n\thttp.Get(\"\").var\n}\n"
+	n = complete(29, src, "http.Get(\"\").var")
+	checkSnippet(t, src, varItem(t, n), "var ${1:a}, ${2:err} = http.Get(\"\")", "http.Get(\"\").var")
+
+	// .catch postfix: assignment plus catch block, caret in the body.
+	src = "package main\n\nimport \"io\"\n\nfunc main(res interface{ Read([]byte) (int, error) }) {\n\tio.ReadAll(res).catch\n}\n"
+	n = complete(30, src, "io.ReadAll(res).catch")
+	catchItem, ok := completionLabels(n)["catch"]
+	if !ok {
+		t.Fatalf("catch postfix completion lost catch: %#v", n)
+	}
+	checkSnippet(t, src, catchItem, "${1:all} := io.ReadAll(res) catch (${2:err}) {\n\t$0\n}", "io.ReadAll(res).catch")
 }

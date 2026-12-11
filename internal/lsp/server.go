@@ -262,7 +262,7 @@ func (s *Server) handle(m Message) error {
 	if method != "textDocument/completion" {
 		fresh = s.freshAll()
 	}
-	if m["id"] != nil && sourceDocument(uri) && s.AnalysisPending && method != "textDocument/formatting" && !fresh {
+	if m["id"] != nil && sourceDocument(uri) && s.AnalysisPending && method != "textDocument/formatting" && method != "textDocument/onTypeFormatting" && !fresh {
 		s.Pending = append(s.Pending, m)
 		return nil
 	}
@@ -354,7 +354,7 @@ func (s *Server) handle(m Message) error {
 			return s.Client.Write(Message{"jsonrpc": "2.0", "id": m["id"], "result": edits})
 		}
 	}
-	if strings.HasSuffix(uri, ".goo") && !s.readySource(uri) && m["id"] != nil {
+	if strings.HasSuffix(uri, ".goo") && !s.readySource(uri) && m["id"] != nil && method != "textDocument/onTypeFormatting" {
 		return s.emptySourceReply(m, method, uri, params)
 	}
 	// Every request is answered by a native handler. A handler that
@@ -390,6 +390,7 @@ func (s *Server) unhandledReply(m Message, method string) error {
 		"textDocument/inlayHint", "textDocument/codeAction",
 		"textDocument/codeLens", "textDocument/documentLink",
 		"textDocument/formatting", "textDocument/rangeFormatting",
+		"textDocument/onTypeFormatting",
 		"callHierarchy/incomingCalls", "callHierarchy/outgoingCalls",
 		"workspace/symbol":
 		result = []any{}

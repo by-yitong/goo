@@ -51,14 +51,108 @@ func (s *Server) varPostfixItem(uri, source string, start, end int, position sou
 	if query != "" {
 		sortText = "0var"
 	}
+	// A multi-value call (http.Get returns (*Response, error)) needs
+	// one variable per value: `var a = http.Get("")` would not
+	// compile, `var a, err = http.Get("")` does.
+	names := []string{name}
+	if tuple := s.varTupleTypes(uri, dot); len(tuple) > 1 {
+		for _, t := range tuple[1:] {
+			if types.Identical(t, types.Universe.Lookup("error").Type()) {
+				names = append(names, "err")
+			} else {
+				names = append(names, string(rune('a'+len(names))))
+			}
+		}
+	}
+	decl := make([]string, len(names))
+	for i, n := range names {
+		decl[i] = "${" + strconv.Itoa(i+1) + ":" + n + "}"
+	}
 	return map[string]any{
 		"label":            "var",
 		"kind":             15,
 		"detail":           "声明变量",
-		"documentation":    map[string]any{"kind": "plaintext", "value": "展开为 var " + name + " = " + exprText + "，名字可直接修改"},
+		"documentation":    map[string]any{"kind": "plaintext", "value": "展开为 var " + strings.Join(names, ", ") + " = " + exprText + "，名字可直接修改"},
 		"filterText":       "var",
 		"sortText":         sortText,
-		"textEdit":         map[string]any{"range": sourcemap.Range{Start: sourcemap.At(source, exprStart), End: position}, "newText": "var ${1:" + name + "} = " + exprText},
+		"textEdit":         map[string]any{"range": sourcemap.Range{Start: sourcemap.At(source, exprStart), End: position}, "newText": "var " + strings.Join(decl, ", ") + " = " + exprText},
+		"insertTextFormat": 2,
+	}
+}
+
+// exprTypeAt returns the analysed type of the expression ending at
+// dot, or nil when the analysis does not know it.
+func (s *Server) exprTypeAt(uri string, dot int) types.Type {
+	f := s.completionFile(uri)
+	if f == nil || f.Info == nil || dot > f.Token.Size() {
+		return nil
+	}
+	pos := f.Token.Pos(dot)
+	for x, tv := range f.Info.Types {
+		if x.End() == pos {
+			return tv.Type
+		}
+	}
+	return nil
+}
+
+// varTupleTypes returns the value types of the expression ending at
+// dot when it is multi-valued, from the last analysis.
+func (s *Server) varTupleTypes(uri string, dot int) []types.Type {
+	tuple, ok := s.exprTypeAt(uri, dot).(*types.Tuple)
+	if !ok || tuple.Len() <= 1 {
+		return nil
+	}
+	out := make([]types.Type, tuple.Len())
+	for i := range out {
+		out[i] = tuple.At(i).Type()
+	}
+	return out
+}
+
+// catchPostfixItem returns the `.catch` postfix completion item when
+// the caret sits after `.catch` (or a prefix of it, or just `.`) on a
+// standalone call statement: `io.ReadAll(body).catch` expands to
+// `all := io.ReadAll(body) catch (err) { ... }` with the variable
+// name as first tabstop and the caret landing in the catch body.
+func (s *Server) catchPostfixItem(uri, source string, start, end int, position sourcemap.Position, ctx *completionContext) any {
+	query := ctx.Query
+	if query != "" && !strings.HasPrefix("catch", query) {
+		return nil
+	}
+	dot := start - 1
+	if dot < 0 || dot >= len(source) || source[dot] != '.' {
+		return nil
+	}
+	expr, exprStart, exprEnd, _ := varStatementExpr(source, dot, end)
+	call, ok := expr.(*ast.CallExpr)
+	if !ok {
+		return nil
+	}
+	// When the analysis knows the call's results and they are not
+	// (value..., error), catch has nothing to catch. Unknown
+	// (unimported package, stale analysis) still offers it.
+	if t := s.exprTypeAt(uri, dot); t != nil {
+		tuple, ok := t.(*types.Tuple)
+		if !ok || tuple.Len() < 2 ||
+			!types.Identical(tuple.At(tuple.Len()-1).Type(), types.Universe.Lookup("error").Type()) {
+			return nil
+		}
+	}
+	name := inferVarName(call)
+	exprText := strings.TrimSpace(source[exprStart:exprEnd])
+	sortText := "1catch"
+	if query != "" {
+		sortText = "0catch"
+	}
+	return map[string]any{
+		"label":            "catch",
+		"kind":             15,
+		"detail":           "catch 错误",
+		"documentation":    map[string]any{"kind": "plaintext", "value": "展开为 " + name + " := " + exprText + " catch (err) { ... }"},
+		"filterText":       "catch",
+		"sortText":         sortText,
+		"textEdit":         map[string]any{"range": sourcemap.Range{Start: sourcemap.At(source, exprStart), End: position}, "newText": "${1:" + name + "} := " + exprText + " catch (${2:err}) {\n\t$0\n}"},
 		"insertTextFormat": 2,
 	}
 }

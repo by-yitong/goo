@@ -284,6 +284,18 @@ func TestPackageClauseAndImportCompletion(t *testing.T) {
 	body := "package utils\n\nfunc main() {\n\tife"
 	c.change(uri, body, 8)
 	requireLabel(t, c.complete(uri, body), "iferr")
+	body = "package utils\n\nfunc main() {\n\tres := f() cat"
+	c.change(uri, body, 9)
+	items = c.complete(uri, body)
+	requireLabel(t, items, "catch")
+	for _, item := range items {
+		if text(obj(item)["label"]) == "catch" {
+			edit := obj(obj(item)["textEdit"])
+			if got := text(edit["newText"]); got != "catch (${1:err}) {\n\t$0\n}" {
+				t.Fatalf("catch snippet newText = %q", got)
+			}
+		}
+	}
 }
 
 func TestLiveLocalPackageCompletions(t *testing.T) {

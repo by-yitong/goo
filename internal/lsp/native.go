@@ -104,7 +104,7 @@ func (s *Server) nativeCapabilities() map[string]any {
 		case "textDocument/rangeFormatting":
 			caps["documentRangeFormattingProvider"] = true
 		case "textDocument/onTypeFormatting":
-			caps["documentOnTypeFormattingProvider"] = map[string]any{"firstTriggerCharacter": "}", "moreTriggerCharacter": []string{}}
+			caps["documentOnTypeFormattingProvider"] = map[string]any{"firstTriggerCharacter": ",", "moreTriggerCharacter": []string{}}
 		case "textDocument/rename", "textDocument/prepareRename":
 			caps["renameProvider"] = map[string]any{"prepareProvider": true}
 		case "textDocument/foldingRange":

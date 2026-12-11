@@ -60,6 +60,9 @@ func (s *Server) sourceCompletions(uri string, position sourcemap.Position, trig
 		if item := s.varPostfixItem(uri, source, start, end, position, ctx); item != nil {
 			ctx.Items = append(ctx.Items, item)
 		}
+		if item := s.catchPostfixItem(uri, source, start, end, position, ctx); item != nil {
+			ctx.Items = append(ctx.Items, item)
+		}
 		return ctx
 	}
 	// Context-aware candidates, matching gopls: at the start of a
@@ -236,6 +239,7 @@ func snippetItems(ctx *completionContext, decl bool, depth int) []any {
 			{"ife", "if-else statement", "if ${1:cond} {\n\t$2\n} else {\n\t$0\n}"},
 			{"switch", "switch statement", "switch ${1:x} {\ncase ${2:y}:\n\t$0\n}"},
 			{"select", "select statement", "select {\ncase ${1:x}:\n\t$0\n}"},
+			{"catch", "catch error", "catch (${1:err}) {\n\t$0\n}"},
 		}
 	default:
 		return nil
