@@ -265,6 +265,20 @@ func main(){v,e:=work(false);fmt.Println(v,e);_,e=propagate();fmt.Println(e)}
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+// err.Error() inside a catch block: the error interface method has no
+// package, and lowering used to dereference it and panic.
+func TestCatchErrErrorCall(t *testing.T) {
+	_, out, err := compile(t, map[string]string{"main.goo": `package main
+import("fmt";"errors")
+func fetch()(string,error){return "",errors.New("failed")}
+func work()(string,error){v:=fetch() catch(err){fmt.Println(err.Error());yield ""};return v,nil}
+func main(){v,e:=work();fmt.Println(v,e)}
+`})
+	if err != nil || out != "failed\n <nil>\n" {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
 func TestPublicAndDot(t *testing.T) {
 	_, out, err := compile(t, map[string]string{"lib/lib.goo": `package other
 pub func 问好({名字 string="goo"}) string{return "你好,"+名字}

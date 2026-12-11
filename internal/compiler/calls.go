@@ -29,7 +29,8 @@ func (f *File) function(c *ast.CallExpr) *Function {
 			}
 		}
 		if obj := f.Engine.Objects[f.key(x.Sel.Pos())]; obj != nil {
-			if sig, ok := obj.Type().(*types.Signature); ok && sig.Recv() != nil {
+			// Methods of universe types (err.Error()) have no package.
+			if sig, ok := obj.Type().(*types.Signature); ok && sig.Recv() != nil && obj.Pkg() != nil {
 				pkg = obj.Pkg().Path()
 				name = receiverType(sig.Recv().Type()) + "." + strings.TrimPrefix(obj.Name(), "Goo_")
 			}

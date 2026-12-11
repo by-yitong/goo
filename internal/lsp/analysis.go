@@ -2,12 +2,14 @@ package lsp
 
 import (
 	"context"
+	"fmt"
 	"go/parser"
 	"go/token"
 	"os"
 	"strings"
 	"time"
 
+	"goo/internal/compiler"
 	"goo/internal/project"
 )
 
@@ -29,7 +31,17 @@ func (s *Server) scheduleAnalysis(p *project.Project) {
 			return
 		case <-timer.C:
 		}
-		result, err := p.CompileContext(ctx)
+		// A compiler panic on user code must not kill the server
+		// (VS Code stops restarting it after a few crashes); report
+		// it as an analysis error instead.
+		result, err := func() (result *compiler.Result, err error) {
+			defer func() {
+				if r := recover(); r != nil {
+					result, err = nil, fmt.Errorf("analysis panic: %v", r)
+				}
+			}()
+			return p.CompileContext(ctx)
+		}()
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if ctx.Err() != nil || s.Closing || s.AnalysisVersion != version {
@@ -53,6 +65,7 @@ func (s *Server) scheduleAnalysis(p *project.Project) {
 		}
 	}()
 }
+
 // snapshotVersions records the document versions the current analysis
 // snapshot was taken from, so requests can tell whether the last completed
 // analysis still describes a document.
