@@ -18,6 +18,9 @@ type completionContext struct {
 	Query string
 	Range sourcemap.Range
 	Items []any
+	// Next is the byte right after the caret, so function
+	// completions know whether a call paren is already there.
+	Next byte
 }
 
 func identifierStart(src string, end int) int {
@@ -42,6 +45,9 @@ func (s *Server) completions(uri string, position sourcemap.Position) *completio
 	end := sourcemap.Offset(source, position)
 	start := identifierStart(source, end)
 	ctx := &completionContext{Query: source[start:end], Range: sourcemap.Range{Start: sourcemap.At(source, start), End: position}}
+	if end < len(source) {
+		ctx.Next = source[end]
+	}
 	if f.Info == nil || f.Package == nil {
 		return ctx
 	}
@@ -204,6 +210,7 @@ func (s *Server) completions(uri string, position sourcemap.Position) *completio
 	sort.SliceStable(ctx.Items, func(i, j int) bool { return text(obj(ctx.Items[i])["sortText"]) < text(obj(ctx.Items[j])["sortText"]) })
 	return ctx
 }
+
 // compositeLitStruct resolves the struct type of a composite literal.
 // TypeOf on the literal itself is the primary path: it still records a
 // type when an element key is invalid. When that misses, resolve the
@@ -361,7 +368,15 @@ func completionItem(name, insert, detail string, kind int, ctx *completionContex
 	if strings.HasPrefix(name, ctx.Query) {
 		priority = "0"
 	}
-	return map[string]any{"label": name, "kind": kind, "detail": detail, "filterText": ctx.Query + " " + name, "sortText": priority + name, "textEdit": map[string]any{"range": ctx.Range, "newText": insert}, "insertTextFormat": 1}
+	item := map[string]any{"label": name, "kind": kind, "detail": detail, "filterText": ctx.Query + " " + name, "sortText": priority + name, "textEdit": map[string]any{"range": ctx.Range, "newText": insert}, "insertTextFormat": 1}
+	// Function and method completions bring their call parentheses,
+	// caret inside, unless one is already typed after the caret.
+	if (kind == 2 || kind == 3) && ctx.Next != '(' {
+		item["textEdit"] = map[string]any{"range": ctx.Range, "newText": insert + "($0)"}
+		item["insertTextFormat"] = 2
+		item["command"] = map[string]any{"title": "triggerParameterHints", "command": "editor.action.triggerParameterHints"}
+	}
+	return item
 }
 func mergeCompletion(result any, ctx *completionContext) any {
 	if ctx == nil || len(ctx.Items) == 0 {

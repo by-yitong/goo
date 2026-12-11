@@ -72,11 +72,12 @@ func TestNativeCompletion(t *testing.T) {
 	if _, ok := completionLabels(n)["绘制线条"]; !ok {
 		t.Fatalf("native pinyin completion lost 绘制线条: %#v", n)
 	}
-	// The native item must replace exactly the typed query.
+	// The native item must replace exactly the typed query, and a
+	// function completion brings its call parentheses.
 	item := completionLabels(n)["绘制线条"]
 	edit := obj(obj(item)["textEdit"])
 	r := decodeRange(edit["range"])
-	if sourcemap.Offset(src, r.End)-sourcemap.Offset(src, r.Start) != 4 || text(edit["newText"]) != "绘制线条" {
+	if sourcemap.Offset(src, r.End)-sourcemap.Offset(src, r.Start) != 4 || text(edit["newText"]) != "绘制线条($0)" {
 		t.Fatalf("native pinyin completion edit: %#v", item)
 	}
 

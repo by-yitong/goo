@@ -32,6 +32,9 @@ func (s *Server) sourceCompletions(uri string, position sourcemap.Position, trig
 	end := sourcemap.Offset(source, position)
 	start := identifierStart(source, end)
 	ctx := &completionContext{Query: source[start:end], Range: sourcemap.Range{Start: sourcemap.At(source, start), End: position}, Items: []any{}}
+	if end < len(source) {
+		ctx.Next = source[end]
+	}
 	if ictx := s.importPathCompletions(uri, source, end); ictx != nil {
 		return ictx
 	}
@@ -227,7 +230,7 @@ func snippetItems(ctx *completionContext, decl bool, depth int) []any {
 			{"main", "main function", "func main() {\n\t$0\n}"},
 			{"test", "test function", "func Test${1:Name}(t *testing.T) {\n\t$0\n}"},
 			{"bench", "benchmark function", "func Benchmark${1:Name}(b *testing.B) {\n\tfor i := 0; i < b.N; i++ {\n\t\t$0\n\t}\n}"},
-			{"struct", "struct type", "type ${1:Name} struct {\n\t$0\n}"},
+			{"struct", "struct type", "struct ${1:Name} {\n\t$0\n}"},
 			{"interface", "interface type", "type ${1:Name} interface {\n\t$0\n}"},
 		}
 	case depth > 0:

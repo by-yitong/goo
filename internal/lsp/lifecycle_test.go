@@ -315,8 +315,12 @@ func TestLiveLocalPackageCompletions(t *testing.T) {
 				t.Fatal("private member exposed", item)
 			}
 			if text(obj(item)["label"]) == "获取数据" {
-				if got := text(obj(obj(item)["textEdit"])["newText"]); got != "获取数据" {
-					t.Fatalf("member insertion: %q; want %q", got, "获取数据")
+				// Function completions bring their call parentheses.
+				if got := text(obj(obj(item)["textEdit"])["newText"]); got != "获取数据($0)" {
+					t.Fatalf("member insertion: %q; want %q", got, "获取数据($0)")
+				}
+				if got := integer(obj(item)["insertTextFormat"]); got != 2 {
+					t.Fatalf("member insertTextFormat: %v; want snippet", got)
 				}
 			}
 		}
