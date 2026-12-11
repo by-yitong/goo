@@ -50,6 +50,101 @@ async function routeDocument(doc: vscode.TextDocument): Promise<void> {
  const root = await moduleRoot(doc.uri.fsPath); if (!root) return;
  await ensureClient(root);
 }
+// Pasting JSON into a blank top-level area converts it to a struct
+// declaration, like the Go extension's paste-JSON-as-struct. Only a
+// single paste-like change whose whole text is a JSON object or array,
+// landing at brace depth 0 on an otherwise blank line, converts.
+let convertingPaste = false;
+const initialisms: Record<string, string> = {
+ id: 'ID', url: 'URL', api: 'API', json: 'JSON', xml: 'XML', html: 'HTML',
+ http: 'HTTP', https: 'HTTPS', sql: 'SQL', ip: 'IP', ui: 'UI', uid: 'UID',
+ uuid: 'UUID', cpu: 'CPU', gpu: 'GPU', os: 'OS',
+};
+function fieldName(key: string): string {
+ const parts = key.split(/[^A-Za-z0-9]+/).filter(Boolean);
+ let name = parts.map(p => initialisms[p.toLowerCase()] ||
+  p.charAt(0).toUpperCase() + p.slice(1)).join('');
+ if (!name || /^[0-9]/.test(name)) name = 'Field' + name;
+ return name;
+}
+function jsonType(value: unknown, indent: string): string {
+ if (value === null) return 'any';
+ if (Array.isArray(value)) {
+  if (value.length === 0) return '[]any';
+  let elem = jsonType(value[0], indent);
+  for (const item of value.slice(1)) {
+   const t = jsonType(item, indent);
+   if (t !== elem) elem = (elem === 'int' && t === 'float64') || (elem === 'float64' && t === 'int') ? 'float64' : 'any';
+   if (elem === 'any') break;
+  }
+  // Merge object elements so later keys are not lost.
+  if (value.every(v => v !== null && typeof v === 'object' && !Array.isArray(v))) {
+   const merged: Record<string, unknown> = {};
+   for (const item of value) Object.assign(merged, item as Record<string, unknown>);
+   elem = jsonType(merged, indent);
+  }
+  return '[]' + elem;
+ }
+ switch (typeof value) {
+  case 'string': return 'string';
+  case 'boolean': return 'bool';
+  case 'number': return Number.isInteger(value) ? 'int' : 'float64';
+  case 'object': {
+   const entries = Object.entries(value as Record<string, unknown>);
+   if (entries.length === 0) return 'map[string]any';
+   const fields = entries.map(([k, v]) =>
+    `${indent}\t${fieldName(k)} ${jsonType(v, indent + '\t')} \`json:"${k}"\``);
+   return `struct {\n${fields.join('\n')}\n${indent}}`;
+  }
+  default: return 'any';
+ }
+}
+function braceDepthBefore(text: string): number {
+ let depth = 0;
+ for (let i = 0; i < text.length; i++) {
+  const c = text[i];
+  if (c === '/' && text[i + 1] === '/') { while (i < text.length && text[i] !== '\n') i++; continue; }
+  if (c === '/' && text[i + 1] === '*') { i = text.indexOf('*/', i + 2); if (i < 0) return depth; i++; continue; }
+  if (c === '"' || c === "'" || c === '`') {
+   i++;
+   while (i < text.length && text[i] !== c) { if (text[i] === '\\' && c !== '`') i++; i++; }
+   continue;
+  }
+  if (c === '{') depth++;
+  else if (c === '}') depth--;
+ }
+ return depth;
+}
+async function convertPastedJson(event: vscode.TextDocumentChangeEvent): Promise<void> {
+ if (convertingPaste || event.document.languageId !== 'goo') return;
+ if (event.reason === vscode.TextDocumentChangeReason.Undo ||
+  event.reason === vscode.TextDocumentChangeReason.Redo) return;
+ if (event.contentChanges.length !== 1) return;
+ const change = event.contentChanges[0];
+ const text = change.text.trim();
+ if (text.length < 2 || (text[0] !== '{' && text[0] !== '[')) return;
+ let parsed: unknown;
+ try { parsed = JSON.parse(text); } catch { return; }
+ if (parsed === null || typeof parsed !== 'object') return;
+ const doc = event.document;
+ const lineBefore = doc.lineAt(change.range.start.line).text.slice(0, change.range.start.character);
+ if (lineBefore.trim() !== '') return;
+ const offset = doc.offsetAt(change.range.start);
+ if (braceDepthBefore(doc.getText().slice(0, offset)) !== 0) return;
+ const editor = vscode.window.visibleTextEditors.find(e => e.document === doc);
+ if (!editor) return;
+ const generated = Array.isArray(parsed)
+  ? jsonType(parsed, '')
+  : jsonType(parsed, '').replace(/^struct /, '');
+ const body = (Array.isArray(parsed) ? 'type ${1:Root} ' : 'struct ${1:Root} ') +
+  generated.replace(/[$}\\]/g, '\\$&') + '\n$0';
+ const inserted = new vscode.Range(change.range.start,
+  doc.positionAt(offset + change.text.length));
+ convertingPaste = true;
+ try {
+  await editor.insertSnippet(new vscode.SnippetString(body), inserted);
+ } finally { convertingPaste = false; }
+}
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
  extensionContext = context;
  // .go stays watched: .goo code may depend on .go packages, so the goo
@@ -83,6 +178,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   }
  }));
  context.subscriptions.push(vscode.workspace.onDidOpenTextDocument(doc => { void routeDocument(doc); }));
+ context.subscriptions.push(vscode.workspace.onDidChangeTextDocument(event => { void convertPastedJson(event); }));
  context.subscriptions.push(watcher.onDidCreate(async uri => {
   if (uri.fsPath.endsWith('.goo')) {
    const root = await moduleRoot(uri.fsPath); if (root) await ensureClient(root);
