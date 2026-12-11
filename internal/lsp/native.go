@@ -67,7 +67,12 @@ func (s *Server) replyResult(m Message, result any) error {
 // nativeCapabilities advertises exactly what the registered native handlers
 // implement. This is the server's only capability table.
 func (s *Server) nativeCapabilities() map[string]any {
-	caps := map[string]any{"documentFormattingProvider": true}
+	// textDocumentSync must be advertised or the client never sends
+	// didOpen/didChange and the server works off the on-disk text:
+	// member completion after typing "fmt." then sees no dot at the
+	// cursor. Full sync keeps the server's copy identical to the
+	// editor's without relying on incremental offset splicing.
+	caps := map[string]any{"documentFormattingProvider": true, "textDocumentSync": map[string]any{"openClose": true, "change": 1}}
 	for method := range nativeHandlers {
 		switch method {
 		case "textDocument/completion":

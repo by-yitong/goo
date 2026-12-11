@@ -238,3 +238,31 @@ func TestNativeCompletionPlumbing(t *testing.T) {
 		t.Fatalf("completion lost 问好: native=%v", labels(n))
 	}
 }
+
+// The server must advertise textDocumentSync: without it the client
+// never sends didOpen/didChange, the server works off the on-disk
+// text, and member completion after typing "fmt." sees no dot at the
+// cursor (the bug this guards). Change sync must be on (Full=1 or
+// Incremental=2), not None=0.
+func TestNativeCapabilitiesAdvertiseDocumentSync(t *testing.T) {
+	caps := (&Server{}).nativeCapabilities()
+	sync, ok := caps["textDocumentSync"]
+	if !ok {
+		t.Fatal("nativeCapabilities does not advertise textDocumentSync; the client will not sync documents")
+	}
+	change := 0
+	switch v := sync.(type) {
+	case int:
+		change = v
+	case map[string]any:
+		if openClose, _ := v["openClose"].(bool); !openClose {
+			t.Fatalf("textDocumentSync.openClose is not true: %#v", v)
+		}
+		change, _ = v["change"].(int)
+	default:
+		t.Fatalf("textDocumentSync has unexpected shape: %#v", sync)
+	}
+	if change != 1 && change != 2 {
+		t.Fatalf("textDocumentSync change kind is %d, want Full(1) or Incremental(2)", change)
+	}
+}
