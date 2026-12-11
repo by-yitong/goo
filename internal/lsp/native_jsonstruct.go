@@ -27,7 +27,7 @@ type jsonValue struct {
 }
 
 func parseJSONValue(text string) (*jsonValue, error) {
-	dec := json.NewDecoder(strings.NewReader(text))
+	dec := json.NewDecoder(strings.NewReader(stripTrailingCommas(text)))
 	dec.UseNumber()
 	v, err := readJSONValue(dec)
 	if err != nil {
@@ -37,6 +37,33 @@ func parseJSONValue(text string) (*jsonValue, error) {
 		return nil, fmt.Errorf("trailing data")
 	}
 	return v, nil
+}
+
+// stripTrailingCommas removes commas before } or ] outside strings:
+// expanded goo Json literals carry Go-style trailing commas, which
+// JSON itself forbids.
+func stripTrailingCommas(text string) string {
+	var b strings.Builder
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if c == '"' {
+			j := skipString(text, i)
+			b.WriteString(text[i : j+1])
+			i = j
+			continue
+		}
+		if c == ',' {
+			j := i + 1
+			for j < len(text) && (text[j] == ' ' || text[j] == '\t' || text[j] == '\n' || text[j] == '\r') {
+				j++
+			}
+			if j < len(text) && (text[j] == '}' || text[j] == ']') {
+				continue
+			}
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
 
 func readJSONValue(dec *json.Decoder) (*jsonValue, error) {
@@ -229,7 +256,7 @@ func writeJSON(b *strings.Builder, v *jsonValue, indent string, pretty bool) {
 		}
 		b.WriteString("{")
 		for i, p := range v.obj {
-			if i > 0 {
+			if i > 0 && !pretty {
 				b.WriteString(",")
 			}
 			if pretty {
@@ -241,6 +268,9 @@ func writeJSON(b *strings.Builder, v *jsonValue, indent string, pretty bool) {
 			b.Write(key)
 			b.WriteString(": ")
 			writeJSON(b, p.val, indent+"\t", pretty)
+			if pretty {
+				b.WriteString(",")
+			}
 		}
 		if pretty {
 			b.WriteString("\n" + indent)
@@ -253,7 +283,7 @@ func writeJSON(b *strings.Builder, v *jsonValue, indent string, pretty bool) {
 		}
 		b.WriteString("[")
 		for i, item := range v.arr {
-			if i > 0 {
+			if i > 0 && !pretty {
 				b.WriteString(",")
 			}
 			if pretty {
@@ -262,6 +292,9 @@ func writeJSON(b *strings.Builder, v *jsonValue, indent string, pretty bool) {
 				b.WriteString(" ")
 			}
 			writeJSON(b, item, indent+"\t", pretty)
+			if pretty {
+				b.WriteString(",")
+			}
 		}
 		if pretty {
 			b.WriteString("\n" + indent)

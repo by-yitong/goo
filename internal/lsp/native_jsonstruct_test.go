@@ -40,7 +40,7 @@ func TestJSONExpandCollapseActions(t *testing.T) {
 	}
 	edits := obj(obj(actions[0])["edit"])["changes"].(map[string]any)["file:///main.goo"].([]any)
 	got := text(obj(edits[0])["newText"])
-	want := "{\n\t\t\"name\": \"goo\",\n\t\t\"address\": {\n\t\t\t\"city\": \"x\"\n\t\t}\n\t}"
+	want := "{\n\t\t\"name\": \"goo\",\n\t\t\"address\": {\n\t\t\t\"city\": \"x\",\n\t\t},\n\t}"
 	if got != want {
 		t.Fatalf("expanded:\n%s\nwant:\n%s", got, want)
 	}
