@@ -1,68 +1,164 @@
 # Goo
 
-Goo 是基于 Go 1.27 的语言增强项目。增强文件使用 .goo，可与普通 Go 文件同包使用，在内部转换为标准 Go，再调用原生工具链，转换结果保存在系统缓存，源码目录不产生生成文件。当前版本为 0.2.2 开发版。
+Goo 是 Go 的语法增强语言：保留完整 Go 语法和工具链，只补上 Go 一直缺的几样东西——命名参数、尾随块、lambda、Json 字面量、错误处理语法糖、中文标识符与拼音补全。
 
-## 构建
+`.goo` 文件在内部转换为标准 Go 再交给原生工具链，转换结果放在系统缓存里，源码目录不产生生成文件。`.goo` 和普通 `.go` 文件可以在同一个包里混用。
 
-~~~sh
-go build -o bin/goo.exe ./cmd/goo
-./bin/goo.exe version
+```go
+package main
+
+import "fmt"
+import "errors"
+
+pub func 绘制线条(x int, y int, {width int = 1, color string = "black"}) {
+    fmt.Printf("(%d,%d) width=%d color=%s\n", x, y, width, color)
+}
+
+func 获取数据(ok bool) (string, error) {
+    if !ok { return "", errors.New("请求失败") }
+    return "实时数据", nil
+}
+
+func 演示() (string, error) {
+    res := 获取数据(false) catch (err) {
+        fmt.Println(err)
+        backup := 获取数据(true)?
+        yield backup
+    }
+    return res, nil
+}
+
+func main() {
+    绘制线条(10, 20, color: "red")          // 命名参数，带默认值
+    data := {"name": "goo", "tags": ["go", "ui"], "extra": null}
+    fmt.Println(data["name"], data["tags"][0])
+    value, err := 演示()
+    fmt.Println(value, err)
+}
+```
+
+## 安装
+
+需要先装 [Go 1.27+](https://go.dev/dl/)（编译和编辑器分析都要用）。
+
+### VS Code 扩展（推荐）
+
+到 [Releases](https://github.com/by-yitong/goo/releases) 下载对应平台的 `.vsix`（Windows 选 `win32-x64`，Linux 选 `linux-x64`，Apple Silicon 选 `darwin-arm64`），然后任选一种方式安装：
+
+- VS Code 里打开扩展面板，右上角 `...` →「从 VSIX 安装」
+- 或命令行：`code --install-extension goo-0.2.2-win32-x64.vsix`
+
+扩展内置 goo 语言服务（原生 LSP，不依赖 gopls），装完重载窗口即可。`.goo` 文件由 Goo 扩展处理，`.go` 文件继续用官方 Go 扩展，互不干扰。
+
+### 从源码安装
+
+```powershell
+git clone https://github.com/by-yitong/goo
+cd goo
+.\install.ps1        # Windows
+```
+
+```sh
+git clone https://github.com/by-yitong/goo
+cd goo
+./install.sh         # Linux / macOS
+```
+
+脚本会构建语言服务、打包扩展并自动安装（需要 Node.js 和 VS Code 的 `code` 命令）。
+
+### 只装命令行
+
+```sh
+go build -o bin/goo ./cmd/goo
+./bin/goo version
 cd examples/basic
-../../bin/goo.exe run .
-~~~
+../../bin/goo run .
+```
 
-命令：goo run、build、test 接受 Go 命令参数；goo check 执行转换与类型检查；goo gen 将标准 Go 转换结果写入系统缓存；goo fmt 格式化源文件；goo lsp 启动内置原生语言服务。使用前需安装 Go 1.27。
+命令：`goo run`、`build`、`test` 接受 Go 命令参数；`goo check` 转换并类型检查；`goo fmt` 格式化源文件；`goo lsp` 启动语言服务。
 
-## 已接入的语法
+## 语法一览
 
-~~~go
+### 命名参数与默认值
+
+参数组写在 `{}` 里，调用时用 `名字: 值`，可以省略有默认值的参数：
+
+```go
 pub func 绘制线条(x int, y int, {width int = 1, color string = "black"}) {}
+绘制线条(10, 20)
 绘制线条(10, 20, color: "red")
+```
 
-Column() { Text("hello") }
-f := () { println("goo") }
+### 尾随块与 lambda
 
+函数最后一个参数是函数类型时，可以把块写在调用后面；匿名函数不用写 `func`：
+
+```go
+func Column(content func()) { content() }
+
+Column() {
+    fmt.Println("尾随块")
+}
+task := () { fmt.Println("匿名函数") }
+task()
+```
+
+### Json 字面量
+
+直接写 JSON 形态的字面量，嵌套索引、区分「键不存在」和 `null`，标量用 `AsString`、`AsBool`、`Int64` 等方法显式转换：
+
+```go
 data := {"name": "goo", "tags": ["go", "ui"], "extra": null}
+fmt.Println(data["name"], data["tags"][0])
+```
 
-res := 获取数据()? // 所在函数必须以 error 作为最后返回值
+### 错误处理
+
+`?` 直接把错误返回给调用方；`catch` 是内联错误块，`yield` 提供替代结果，`return` 返回所在函数：
+
+```go
+res := 获取数据()?
+
 res := 获取数据() catch (err) {
     if 可以恢复(err) { yield 备用数据() }
     return "", err
 }
-~~~
+```
 
-中文函数默认包内可见，pub func 公开；普通 Go 大写导出规则保持。公开中文名称在生成代码里使用 Goo_ 前缀，编辑器和 Goo 源码保持原名。
+### 中文标识符与 pub
 
-import . "path" 支持直接访问公开符号，也保留包名限定访问。包名以实际 package 声明为准。
+中文函数默认包内可见，`pub` 公开（`pub func` / `pub type` / `pub var` / `pub const`，结构体字段单独标 `pub` 才导出）。普通 Go 的大写导出规则保持不变。公开的中文名在生成代码里带 `Goo_` 前缀，源码和编辑器里始终是原名。
 
-catch 是内联错误块，return 返回所在函数；yield 提供替代成功结果；? 将错误直接返回所在函数。不使用具有特殊返回语义的 .Catch 回调。
+结构体声明可以简写：
 
-Json 支持全部 JSON 值域、嵌套索引、缺失与 null 区分；标量转换使用 AsString、AsBool、Int64 等显式方法。
+```go
+struct Name {
+    Nick string `json:"nick"`
+}
+```
 
-## 编辑器
+点导入 `import . "path"` 可以直接用包里的公开符号，也保留包名限定访问。
 
-Windows x64 扩展包位于 bin/goo-0.2.2-win32-x64.vsix，内置 Goo 服务程序。通过 VS Code 的“从 VSIX 安装”安装；系统需已有 Go 1.27+。可使用 goo.serverPath 指定程序路径。.goo 文件由 Goo 原生语言服务处理；.go 文件继续使用原有 Go 扩展。
+## 编辑器功能
 
-中文补全支持全拼 huizhixiantiao、首字母 hzxt、混合 huizhixt 和直接中文 绘制，候选与插入文本均为 绘制线条。支持局部符号、包成员、方法与命名参数，按作用域及公开规则筛选，支持多音字。拼音候选独立于拉丁前缀过滤，再与普通补全合并。
+原生 LSP，与 gopls 对齐的日常体验：
 
-补全支持 `package`、`func`、`string`、`return` 等 Go 关键字、内置类型与函数；从原始源码位置生成候选，因此空文件和输入中的不完整代码也能提示。`.go` 和 `.goo` 均支持本地包成员与自动 import，并遵循包别名、局部变量遮蔽和公开规则。
+- **补全**：包成员、方法、命名参数、关键字、内置函数；函数补全自动带 `()` 并弹参数提示；未导入的标准库/依赖包自动加 import，多个 import 合并成分组块
+- **中文拼音补全**：`hzxt`、`huizhixt`、全拼或直接打中文都能补出 `绘制线条`
+- **package / import 补全**：文件顶部补 `package <目录名>`，`im` / `ims` 导入片段，导入路径覆盖标准库和已下载依赖
+- **结构体标签补全**：字段后打反引号，按字段名生成 `json:"nick"`、`json:"user_name"` 等
+- **粘贴 JSON 转结构体**：顶层空白处粘贴 JSON 自动转成结构体；选中 JSON 时快速修复里也有「JSON 转为结构体」
+- **JSON 展开/收缩**：光标放在 Json 字面量里，快速修复可展开为多行或收缩为一行
+- **`.var` / `.catch` 后缀补全**：`http.Get("").var` 展开多返回值声明，`.catch` 展开错误处理块
+- **返回值自动加括号**：`func f() string` 后打逗号自动变 `(string,)`
+- 悬停、跳转定义、引用、重命名、语义高亮、inlay hint、签名提示、code lens（引用计数、run test）、type hierarchy、document link、保存自动格式化与 organize imports
 
-编辑分析采用可取消的后台任务，连续输入会合并分析；新建空文件和未完成 package 声明时，LSP 安全返回空的语义结果。分析完成后自动恢复跳转、符号和语义高亮。
+## 说明
 
-编辑器单词规则显式启用 Unicode，Go 关键字、中文标识符和拼音前缀均可参与自动补全。`cd vscode-goo && npm run test:editor` 使用本机 VS Code 启动独立测试窗口，验证补全弹窗、悬浮、符号与跨包跳转；可通过 `VSCODE_EXECUTABLE` 指定 VS Code 程序。测试使用独立临时工作区和配置，不修改当前项目或用户设置。
+- 当前版本 0.2.2，开发中，语法和行为可能调整
+- `.goo` 是主代码、`.go` 是普通 Go 文件时体验最完整；不要在 `.go` 文件里引用 `.goo` 包（Go 扩展不认识）
+- 编辑器分析需要系统 PATH 里有 `go`
 
-扩展源码位于 vscode-goo；运行 npm ci、npm run compile 可编译。打包前将 bin/goo.exe 放入 vscode-goo/server/goo.exe，再运行 npm run package。
+## 许可证
 
-## 验证范围与限制
-
-- go test ./...、go vet ./... 和 Windows 可执行文件构建已通过。
-- 标准库 6,828 份有效源码通过解析兼容检查；此检查不代表所有 Go 程序的语义兼容已被证明。
-- 运行测试覆盖命名参数、默认值声明作用域、泛型参数顺序、尾随块、匿名函数、JSON、中文公开函数与方法、双模式点导入、catch/yield、? 及常见求值顺序。
-- 原生语言服务测试覆盖定义跳转、本包及跨包中文重命名、悬浮、引用、文档符号、语义高亮、普通 Go 补全和拼音补全。另有空文件到有效包的恢复、基础关键字、本地包自动导入、Go/Goo 混合调用、请求取消、快速连续编辑、旧版本请求失效、残缺源码、可见性、命名参数与导入编辑映射测试。
-- goo fmt 使用 Go 官方排版器配合增强语法还原，已验证幂等性、注释、构建标记和公开方法。
-- 分析会取消过期任务，并在生成代码稳定时停止，但仍会加载整个模块；大型项目的编辑延迟还需优化。
-- 穿过生成控制流的复杂重构会返回明确错误，避免将生成代码写入 Goo 源文件；不能据此声称所有重构都已完整支持。
-- 增强语法的所有组合尚未穷尽验证，尤其是 switch/select/for 子句与错误传播的复杂组合。生产使用前应增加目标项目回归测试。
-- 运行、构建和测试使用系统缓存中的 Go overlay；LSP 通过私有内存文档提供完整模块，不向源码目录写入生成文件或运行时。旧版带 Goo 标记的生成文件会自动清理，用户文件不会覆盖。
-- 转换后的虚拟路径仅用于内部工具链，定义、引用、重命名和诊断映射回原始 .goo；普通 .go 保持原始坐标。Windows 盘符大小写和 URI 转义差异统一识别。
-- 已验证纯 Go、Go/Goo 混合包、跨包跳转、中文重命名、go:embed、相对路径读取和程序参数；没有穷尽验证多模块工作区、cgo 和全部第三方构建工具的组合。
+[MIT](LICENSE)

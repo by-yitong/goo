@@ -1,0 +1,60 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  vsix:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win32-x64
+            goos: windows
+            goarch: amd64
+            exe: goo.exe
+          - target: linux-x64
+            goos: linux
+            goarch: amd64
+            exe: goo
+          - target: darwin-arm64
+            goos: darwin
+            goarch: arm64
+            exe: goo
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build goo server
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          mkdir -p vscode-goo/server bin
+          go build -trimpath -ldflags="-s -w" -o vscode-goo/server/${{ matrix.exe }} ./cmd/goo
+      - name: Package extension
+        working-directory: vscode-goo
+        run: |
+          npm install
+          version=$(node -p "require('./package.json').version")
+          npx @vscode/vsce package --target ${{ matrix.target }} --out ../bin/goo-${version}-${{ matrix.target }}.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: goo-${{ matrix.target }}
+          path: bin/*.vsix
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: bin/*.vsix

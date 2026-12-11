@@ -94,5 +94,10 @@
     "@types/vscode": "^1.95.0",
     "@vscode/vsce": "^4.1.1",
     "typescript": "^5.7.0"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/by-yitong/goo"
+  },
+  "license": "MIT"
 }
