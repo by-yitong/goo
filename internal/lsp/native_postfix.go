@@ -69,11 +69,14 @@ func (s *Server) varPostfixItem(uri, source string, start, end int, position sou
 		decl[i] = "${" + strconv.Itoa(i+1) + ":" + n + "}"
 	}
 	item := map[string]any{
-		"label":            "var",
-		"kind":             15,
-		"detail":           "声明变量",
-		"documentation":    map[string]any{"kind": "plaintext", "value": "展开为 var " + strings.Join(names, ", ") + " = " + exprText + "，名字可直接修改"},
-		"filterText":       "var",
+		"label":         "var",
+		"kind":          15,
+		"detail":        "声明变量",
+		"documentation": map[string]any{"kind": "plaintext", "value": "展开为 var " + strings.Join(names, ", ") + " = " + exprText + "，名字可直接修改"},
+		// VS Code filters against the text covered by the edit range
+		// (the whole expression), so filterText must be that text
+		// plus the label or the item is filtered out client-side.
+		"filterText":       source[exprStart:dot] + ".var",
 		"sortText":         sortText,
 		"textEdit":         map[string]any{"range": sourcemap.Range{Start: sourcemap.At(source, exprStart), End: position}, "newText": "var " + strings.Join(decl, ", ") + " = " + exprText},
 		"insertTextFormat": 2,
@@ -176,7 +179,7 @@ func (s *Server) catchPostfixItem(uri, source string, start, end int, position s
 		"kind":             15,
 		"detail":           "catch 错误",
 		"documentation":    map[string]any{"kind": "plaintext", "value": "展开为 " + name + " := " + exprText + " catch (err) { ... }"},
-		"filterText":       "catch",
+		"filterText":       source[exprStart:dot] + ".catch",
 		"sortText":         sortText,
 		"textEdit":         map[string]any{"range": sourcemap.Range{Start: sourcemap.At(source, exprStart), End: position}, "newText": "${1:" + name + "} := " + exprText + " catch (${2:err}) {\n\t$0\n}"},
 		"insertTextFormat": 2,

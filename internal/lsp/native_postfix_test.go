@@ -172,4 +172,9 @@ func TestNativeVarPostfix(t *testing.T) {
 	if len(edits) != 1 || !strings.Contains(text(obj(edits[0])["newText"]), "\"io\"") {
 		t.Fatalf("catch postfix additionalTextEdits = %#v, want io import", catchItem["additionalTextEdits"])
 	}
+	// filterText must cover the whole replaced expression or VS Code
+	// filters the item out before showing it.
+	if got := text(catchItem["filterText"]); got != "io.ReadAll(res.Body).catch" {
+		t.Fatalf("catch postfix filterText = %q", got)
+	}
 }
