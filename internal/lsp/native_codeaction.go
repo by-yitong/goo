@@ -38,10 +38,6 @@ func init() {
 func handleNativeCodeAction(s *Server, m Message) (bool, error) {
 	params := obj(m["params"])
 	uri := text(obj(params["textDocument"])["uri"])
-	f := s.completionFile(uri)
-	if f == nil {
-		return false, nil
-	}
 	source := s.source(uri)
 	if source == "" {
 		return false, nil
@@ -50,6 +46,20 @@ func handleNativeCodeAction(s *Server, m Message) (bool, error) {
 	only, _ := ctx["only"].([]any)
 	diags, _ := ctx["diagnostics"].([]any)
 	actions := []any{}
+	// A JSON selection converts to a struct even when the file does
+	// not analyze (the JSON itself is what breaks it).
+	if wantCodeActionKind(only, "quickfix") {
+		if action := jsonStructAction(source, uri, decodeRange(params["range"])); action != nil {
+			actions = append(actions, action)
+		}
+	}
+	f := s.completionFile(uri)
+	if f == nil {
+		if len(actions) == 0 {
+			return false, nil
+		}
+		return true, s.replyResult(m, actions)
+	}
 	if wantCodeActionKind(only, "source.organizeImports") {
 		if edits := organizeImportEdits(f, source); len(edits) > 0 {
 			actions = append(actions, map[string]any{

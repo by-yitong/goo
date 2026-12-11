@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/format"
+	"go/parser"
 	"go/printer"
 	"go/token"
 	"golang.org/x/tools/go/ast/astutil"
@@ -15,8 +16,13 @@ import (
 // Format delegates Go layout to the official printer. Goo constructs are rendered
 // as reversible placeholders, then restored at their printed indentation level.
 func Format(source string) (string, error) {
-	if out, err := format.Source([]byte(source)); err == nil {
-		return string(out), nil
+	// Only take the gofmt shortcut when the source parses as Go:
+	// format.Source logs "format.Node internal error" to stderr on
+	// unparseable input, which is noise for code still being typed.
+	if _, err := parser.ParseFile(token.NewFileSet(), "", source, parser.SkipObjectResolution); err == nil {
+		if out, err := format.Source([]byte(source)); err == nil {
+			return string(out), nil
+		}
 	}
 	fs := token.NewFileSet()
 	a, ext, err := syntax.Parse(fs, "format.goo", []byte(source))

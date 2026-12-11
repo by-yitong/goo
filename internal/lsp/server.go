@@ -345,7 +345,10 @@ func (s *Server) handle(m Message) error {
 			}
 			formatted, err := compiler.Format(src)
 			if err != nil {
-				return s.replyError(m, -32602, err.Error())
+				// Unparseable code (still being typed, or a pasted
+				// JSON blob) formats to nothing, quietly: an error
+				// reply pops a notification on every save.
+				return s.Client.Write(Message{"jsonrpc": "2.0", "id": m["id"], "result": []any{}})
 			}
 			edits := []any{}
 			if formatted != src {
