@@ -265,3 +265,36 @@ func TestNativeTokensPubFuncName(t *testing.T) {
 		t.Fatalf("pub func call token = %+v, want function", use)
 	}
 }
+
+// yield is a keyword the scanner sees as an identifier; without a
+// classifier override it fell back to variable colouring. null and
+// the Json type name are rewritten away by lowering and likewise
+// need name-based classification.
+func TestNativeTokensYieldNullJson(t *testing.T) {
+	c := testClient(t)
+	src := "package main\n\nfunc 获取(ok bool) (string, error) {\n\tif ok {\n\t\treturn \"ok\", nil\n\t}\n\treturn \"\", nil\n}\n\nfunc 演示() (string, error) {\n\tres := 获取(false) catch (err) {\n\t\tyield \"backup\"\n\t}\n\treturn res, nil\n}\n\nfunc main() {\n\tvar data Json = {\"extra\": null}\n\tprintln(data.Exists())\n}\n"
+	uri := c.open("main.goo", src)
+	m := c.request("textDocument/semanticTokens/full", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+	})
+	data, _ := obj(m["result"])["data"].([]any)
+	toks := decodeNativeTokens(t, data)
+	find := func(line, char int) nativeTok {
+		for _, tok := range toks {
+			if tok.line == line && tok.char == char {
+				return tok
+			}
+		}
+		t.Fatalf("no token at %d:%d in %v", line, char, toks)
+		return nativeTok{}
+	}
+	if tok := find(11, 2); tok.typ != semKeyword { // yield
+		t.Fatalf("yield token = %+v, want keyword", tok)
+	}
+	if tok := find(17, 10); tok.typ != semType { // Json
+		t.Fatalf("Json token = %+v, want type", tok)
+	}
+	if tok := find(17, 27); tok.typ != semKeyword { // null
+		t.Fatalf("null token = %+v, want keyword", tok)
+	}
+}

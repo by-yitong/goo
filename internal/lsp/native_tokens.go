@@ -280,7 +280,9 @@ func newSemClassifier(f *compiler.File) *semClassifier {
 			}
 		}
 	}
-	// Goo keywords the scanner only sees as identifiers: pub, catch.
+	// Goo keywords the scanner only sees as identifiers: pub, catch,
+	// yield. Without an override they fall back to variable colouring,
+	// which also overrides the TextMate grammar's keyword colour.
 	// The `?` operator is not a scanner token at all; it is emitted
 	// separately from Ext.Try in semanticTokensData.
 	if f.Ext != nil {
@@ -303,6 +305,9 @@ func newSemClassifier(f *compiler.File) *semClassifier {
 		}
 		for _, catch := range f.Ext.Catch {
 			keywordAt(catch.Pos)
+		}
+		for stmt := range f.Ext.Yield {
+			keywordAt(stmt.Return)
 		}
 	}
 	// Named call arguments (parameter) vs composite literal keys
@@ -360,6 +365,18 @@ func (c *semClassifier) ident(off int) semTokenClass {
 	if obj, ok := c.uses[off]; ok {
 		typ, mods := objectClass(obj)
 		return semTokenClass{typ, mods}
+	}
+	// Builtin spellings lowering rewrites away (null becomes a
+	// runtime call, Json a runtime type): no def/use entry survives,
+	// so classify by name. A user declaration named null or Json
+	// would have a def/use entry and never reach here.
+	if name, ok := sourceIdentAt(c.src, off); ok {
+		switch name {
+		case "null":
+			return semTokenClass{semKeyword, 0}
+		case "Json":
+			return semTokenClass{semType, 0}
+		}
 	}
 	return semTokenClass{semVariable, 0}
 }

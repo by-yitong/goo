@@ -3,7 +3,7 @@
   "patterns": [
     {
       "name": "keyword.control.goo",
-      "match": "\\b(pub|catch|yield)\\b"
+      "match": "\\b(pub|catch|yield|null)\\b"
     },
     {
       "name": "keyword.operator.error.goo",
@@ -18,7 +18,7 @@
       "patterns": [
         {
           "name": "keyword.control.goo",
-          "match": "\\b(pub|catch|yield)\\b"
+          "match": "\\b(pub|catch|yield|null)\\b"
         },
         {
           "name": "keyword.operator.error.goo",
