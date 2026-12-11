@@ -21,6 +21,7 @@ type jsonPair struct {
 type jsonValue struct {
 	kind string // object, array, string, number, bool, null
 	num  json.Number
+	raw  string // scalar source text (string literal, bool, null)
 	arr  []*jsonValue
 	obj  []jsonPair
 }
@@ -74,13 +75,14 @@ func readJSONValue(dec *json.Decoder) (*jsonValue, error) {
 			return v, err
 		}
 	case string:
-		return &jsonValue{kind: "string"}, nil
+		raw, _ := json.Marshal(t)
+		return &jsonValue{kind: "string", raw: string(raw)}, nil
 	case json.Number:
 		return &jsonValue{kind: "number", num: t}, nil
 	case bool:
-		return &jsonValue{kind: "bool"}, nil
+		return &jsonValue{kind: "bool", raw: fmt.Sprint(t)}, nil
 	case nil:
-		return &jsonValue{kind: "null"}, nil
+		return &jsonValue{kind: "null", raw: "null"}, nil
 	}
 	return nil, fmt.Errorf("unexpected token")
 }
@@ -207,4 +209,171 @@ func jsonStructAction(source, uri string, rng sourcemap.Range) any {
 		"kind":  "quickfix",
 		"edit":  map[string]any{"changes": map[string]any{uri: []any{edit}}},
 	}
+}
+
+// renderJSON writes the value back as JSON text, compact or pretty
+// with tab indent under the given line prefix. Key order and scalar
+// spellings are preserved.
+func renderJSON(v *jsonValue, prefix string, pretty bool) string {
+	var b strings.Builder
+	writeJSON(&b, v, prefix, pretty)
+	return b.String()
+}
+
+func writeJSON(b *strings.Builder, v *jsonValue, indent string, pretty bool) {
+	switch v.kind {
+	case "object":
+		if len(v.obj) == 0 {
+			b.WriteString("{}")
+			return
+		}
+		b.WriteString("{")
+		for i, p := range v.obj {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			if pretty {
+				b.WriteString("\n" + indent + "\t")
+			} else if i > 0 {
+				b.WriteString(" ")
+			}
+			key, _ := json.Marshal(p.key)
+			b.Write(key)
+			b.WriteString(": ")
+			writeJSON(b, p.val, indent+"\t", pretty)
+		}
+		if pretty {
+			b.WriteString("\n" + indent)
+		}
+		b.WriteString("}")
+	case "array":
+		if len(v.arr) == 0 {
+			b.WriteString("[]")
+			return
+		}
+		b.WriteString("[")
+		for i, item := range v.arr {
+			if i > 0 {
+				b.WriteString(",")
+			}
+			if pretty {
+				b.WriteString("\n" + indent + "\t")
+			} else if i > 0 {
+				b.WriteString(" ")
+			}
+			writeJSON(b, item, indent+"\t", pretty)
+		}
+		if pretty {
+			b.WriteString("\n" + indent)
+		}
+		b.WriteString("]")
+	case "number":
+		b.WriteString(v.num.String())
+	default:
+		b.WriteString(v.raw)
+	}
+}
+
+// jsonLiteralSpan finds the innermost brace/bracket span around the
+// offset whose text parses as a JSON object or array.
+func jsonLiteralSpan(source string, offset int) (int, int, *jsonValue) {
+	// Candidate starts: every { or [ at or before the offset, nearest
+	// first; the first whose balanced span covers the offset and
+	// parses as JSON wins.
+	type cand struct{ start, end int }
+	var cands []cand
+	for i := 0; i < len(source); i++ {
+		c := source[i]
+		if c == '"' || c == '`' || c == '\'' {
+			i = skipString(source, i)
+			continue
+		}
+		if c == '{' || c == '[' {
+			if end := balancedEnd(source, i); end > 0 {
+				cands = append(cands, cand{i, end})
+			}
+		}
+	}
+	best := cand{-1, -1}
+	var bestVal *jsonValue
+	for _, c := range cands {
+		if offset < c.start || offset > c.end {
+			continue
+		}
+		if best.start >= 0 && c.end-c.start >= best.end-best.start {
+			continue
+		}
+		v, err := parseJSONValue(source[c.start:c.end])
+		if err != nil || (v.kind != "object" && v.kind != "array") {
+			continue
+		}
+		best, bestVal = c, v
+	}
+	return best.start, best.end, bestVal
+}
+
+func skipString(source string, i int) int {
+	quote := source[i]
+	for i++; i < len(source); i++ {
+		if source[i] == '\\' && quote != '`' {
+			i++
+			continue
+		}
+		if source[i] == quote {
+			return i
+		}
+		if source[i] == '\n' && quote != '`' {
+			return i
+		}
+	}
+	return len(source) - 1
+}
+
+func balancedEnd(source string, start int) int {
+	depth := 0
+	for i := start; i < len(source); i++ {
+		c := source[i]
+		if c == '"' || c == '`' || c == '\'' {
+			i = skipString(source, i)
+			continue
+		}
+		switch c {
+		case '{', '[':
+			depth++
+		case '}', ']':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return -1
+}
+
+// jsonExpandCollapseActions offers expanding a one-line JSON literal
+// at the cursor/selection to multi-line, or collapsing a multi-line
+// one back to a single line.
+func jsonExpandCollapseActions(source, uri string, rng sourcemap.Range) []any {
+	offset := sourcemap.Offset(source, rng.Start)
+	start, end, v := jsonLiteralSpan(source, offset)
+	if v == nil {
+		return nil
+	}
+	span := sourcemap.Range{Start: sourcemap.At(source, start), End: sourcemap.At(source, end)}
+	lineStart := strings.LastIndexByte(source[:start], '\n') + 1
+	prefix := source[lineStart:start]
+	indent := prefix[:len(prefix)-len(strings.TrimLeft(prefix, " \t"))]
+	multi := strings.Contains(source[start:end], "\n")
+	action := func(title, text string) any {
+		edit := map[string]any{"range": span, "newText": text}
+		return map[string]any{
+			"title": title,
+			"kind":  "refactor.rewrite",
+			"edit":  map[string]any{"changes": map[string]any{uri: []any{edit}}},
+		}
+	}
+	if multi {
+		return []any{action("收缩 JSON 为一行", renderJSON(v, indent, false))}
+	}
+	return []any{action("展开 JSON", renderJSON(v, indent, true))}
 }

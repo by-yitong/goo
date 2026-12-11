@@ -53,6 +53,9 @@ func handleNativeCodeAction(s *Server, m Message) (bool, error) {
 			actions = append(actions, action)
 		}
 	}
+	if wantCodeActionKind(only, "refactor.rewrite") {
+		actions = append(actions, jsonExpandCollapseActions(source, uri, decodeRange(params["range"]))...)
+	}
 	f := s.completionFile(uri)
 	if f == nil {
 		if len(actions) == 0 {

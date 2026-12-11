@@ -30,3 +30,29 @@ func TestJSONStructAction(t *testing.T) {
 		t.Fatal("action offered for non-JSON selection")
 	}
 }
+
+func TestJSONExpandCollapseActions(t *testing.T) {
+	source := "package main\n\nfunc main() {\n\tvar a = {\"name\": \"goo\", \"address\": {\"city\": \"x\"}}\n\t_ = a\n}\n"
+	at := sourcemap.At(source, strings.Index(source, "\"goo\""))
+	actions := jsonExpandCollapseActions(source, "file:///main.goo", sourcemap.Range{Start: at, End: at})
+	if len(actions) != 1 || text(obj(actions[0])["title"]) != "展开 JSON" {
+		t.Fatalf("expand actions = %v", actions)
+	}
+	edits := obj(obj(actions[0])["edit"])["changes"].(map[string]any)["file:///main.goo"].([]any)
+	got := text(obj(edits[0])["newText"])
+	want := "{\n\t\t\"name\": \"goo\",\n\t\t\"address\": {\n\t\t\t\"city\": \"x\"\n\t\t}\n\t}"
+	if got != want {
+		t.Fatalf("expanded:\n%s\nwant:\n%s", got, want)
+	}
+	// Multi-line literal collapses back to one line.
+	source = "package main\n\nfunc main() {\n\tvar a = " + want + "\n\t_ = a\n}\n"
+	at = sourcemap.At(source, strings.Index(source, "\"goo\""))
+	actions = jsonExpandCollapseActions(source, "file:///main.goo", sourcemap.Range{Start: at, End: at})
+	if len(actions) != 1 || text(obj(actions[0])["title"]) != "收缩 JSON 为一行" {
+		t.Fatalf("collapse actions = %v", actions)
+	}
+	edits = obj(obj(actions[0])["edit"])["changes"].(map[string]any)["file:///main.goo"].([]any)
+	if got := text(obj(edits[0])["newText"]); got != `{"name": "goo", "address": {"city": "x"}}` {
+		t.Fatalf("collapsed = %s", got)
+	}
+}

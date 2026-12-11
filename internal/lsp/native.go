@@ -94,7 +94,7 @@ func (s *Server) nativeCapabilities() map[string]any {
 		case "workspace/symbol":
 			caps["workspaceSymbolProvider"] = true
 		case "textDocument/codeAction":
-			caps["codeActionProvider"] = map[string]any{"codeActionKinds": []string{"quickfix", "source.organizeImports"}}
+			caps["codeActionProvider"] = map[string]any{"codeActionKinds": []string{"quickfix", "refactor.rewrite", "source.organizeImports"}}
 		case "textDocument/codeLens":
 			caps["codeLensProvider"] = map[string]any{"resolveProvider": false}
 		case "textDocument/documentLink":
