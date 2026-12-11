@@ -234,3 +234,34 @@ func TestNativeTokensInlayHints(t *testing.T) {
 		}
 	}
 }
+
+// A pub declaration is renamed Goo_<name> by lowering; its written name
+// must still classify as a function at the declaration and call sites,
+// not fall back to variable.
+func TestNativeTokensPubFuncName(t *testing.T) {
+	c := testClient(t)
+	src := "package main\n\npub func 绘制线条(x int, y int, {width int = 1, color string = \"black\"}) {\n}\n\nfunc main() {\n\t绘制线条(1, 2)\n}\n"
+	uri := c.open("main.goo", src)
+	m := c.request("textDocument/semanticTokens/full", map[string]any{
+		"textDocument": map[string]any{"uri": uri},
+	})
+	data, _ := obj(m["result"])["data"].([]any)
+	toks := decodeNativeTokens(t, data)
+	find := func(line, char int) nativeTok {
+		for _, tok := range toks {
+			if tok.line == line && tok.char == char {
+				return tok
+			}
+		}
+		t.Fatalf("no token at %d:%d in %v", line, char, toks)
+		return nativeTok{}
+	}
+	decl := find(2, 9) // 绘制线条 in `pub func 绘制线条`
+	if decl.typ != semFunction || decl.mods&modDeclaration == 0 {
+		t.Fatalf("pub func decl token = %+v, want function+declaration", decl)
+	}
+	use := find(6, 1) // 绘制线条(1, 2) call site
+	if use.typ != semFunction {
+		t.Fatalf("pub func call token = %+v, want function", use)
+	}
+}

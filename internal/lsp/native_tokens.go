@@ -128,9 +128,18 @@ func fileOffset(tf *token.File, pos token.Pos) (int, bool) {
 
 // matchesIdent guards against lowering's synthesized nodes, which can
 // share a source position with a real token: only accept an identifier
-// when the source text at the offset really is that name.
+// when the source text at the offset really is that name. A pub
+// declaration is renamed in place with a Goo_ prefix (绘制线条 becomes
+// Goo_绘制线条) while the source keeps the written name, so the
+// unprefixed spelling matches too.
 func matchesIdent(src string, off int, name string) bool {
-	return off >= 0 && off+len(name) <= len(src) && src[off:off+len(name)] == name
+	if off >= 0 && off+len(name) <= len(src) && src[off:off+len(name)] == name {
+		return true
+	}
+	if trimmed := strings.TrimPrefix(name, "Goo_"); trimmed != name {
+		return off >= 0 && off+len(trimmed) <= len(src) && src[off:off+len(trimmed)] == trimmed
+	}
+	return false
 }
 
 // lineIndex maps byte offsets to (line, UTF-16 character) positions and
