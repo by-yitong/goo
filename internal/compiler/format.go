@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/format"
+	"go/printer"
 	"go/token"
 	"golang.org/x/tools/go/ast/astutil"
 	syntax "goo/internal/syntax"
@@ -55,7 +56,15 @@ func Format(source string) (string, error) {
 	// placeholder restoration below looks for, so the placeholder leaks
 	// into the output and `pub` is lost. Real positions keep the comment
 	// before `func` and the replacement intact.
-	render := func(n any) string { var b bytes.Buffer; format.Node(&b, fs, n); return b.String() }
+	// Render with go/printer, not format.Node: the placeholder AST is
+	// deliberately not valid Go (a named-parameter group becomes a bare
+	// placeholder identifier in the parameter list), and format.Node
+	// re-parses its own output to sort a grouped import block, which
+	// fails on the placeholder ("missing parameter type") and returns
+	// empty. The printer only walks the AST, so it prints placeholders
+	// fine; import sorting is done on the AST below instead.
+	printerConfig := printer.Config{Mode: printer.UseSpaces | printer.TabIndent, Tabwidth: 8}
+	render := func(n any) string { var b bytes.Buffer; printerConfig.Fprint(&b, fs, n); return b.String() }
 	// Walk nested extension bodies first, including metadata detached from Go AST.
 	var transform func(ast.Node) ast.Node
 	transform = func(root ast.Node) ast.Node {
@@ -302,6 +311,9 @@ func Format(source string) (string, error) {
 		}
 		return true
 	})
+	// Sort grouped imports on the AST (what format.Node would do by
+	// re-parsing, which the placeholders cannot survive).
+	ast.SortImports(fs, a)
 	output := render(a)
 	if len(dropBlankAfter) > 0 || len(dropBlankBeforeBrace) > 0 {
 		output = dropSpuriousBlankLines(output, dropBlankAfter, dropBlankBeforeBrace)

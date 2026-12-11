@@ -193,3 +193,29 @@ pub func(t Tool) 绘制({x int=1}) {
 		t.Fatalf("not stable: %v\n%s\n%s", err, out, again)
 	}
 }
+
+// A grouped import block must format even when the file also uses goo
+// constructs: format.Node re-parses its output to sort grouped imports
+// and chokes on the named-parameter placeholder (a bare identifier in
+// the parameter list), returning empty. Rendering goes through
+// go/printer with imports sorted on the AST instead.
+func TestFormatGroupedImportsWithNamedParams(t *testing.T) {
+	source := "package main\n\nimport (\n    \"fmt\"\n    \"basic/utils\"\n    \"errors\"\n)\n\npub func 绘制线条(x int, y int, {width int = 1, color string = \"black\"}) {\n\tfmt.Println(utils.获取数据(), errors.New(\"x\"), width, color)\n}\n"
+	out, err := Format(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, piece := range []string{"import (", "\"basic/utils\"", "\"errors\"", "\"fmt\"", "pub func 绘制线条(x int, y int, {width int = 1, color string = \"black\"})"} {
+		if !strings.Contains(out, piece) {
+			t.Errorf("missing %s\n%s", piece, out)
+		}
+	}
+	// Imports are sorted within the group.
+	if strings.Index(out, "\"basic/utils\"") > strings.Index(out, "\"fmt\"") {
+		t.Errorf("imports not sorted\n%s", out)
+	}
+	again, err := Format(out)
+	if err != nil || again != out {
+		t.Fatalf("not stable: %v\n%s\n%s", err, out, again)
+	}
+}
