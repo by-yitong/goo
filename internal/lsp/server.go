@@ -203,11 +203,7 @@ func (s *Server) handle(m Message) error {
 		}
 		// The native handlers are the only backend: advertise exactly
 		// what they implement.
-		if err := s.Client.Write(Message{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"capabilities": s.nativeCapabilities(), "serverInfo": map[string]any{"name": "goo", "version": "native"}}}); err != nil {
-			return err
-		}
-		s.logMessage("started (diagnostic build)")
-		return nil
+		return s.Client.Write(Message{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"capabilities": s.nativeCapabilities(), "serverInfo": map[string]any{"name": "goo", "version": "native"}}})
 	}
 	if method == "" {
 		// The server never sends requests, so a response has nothing
