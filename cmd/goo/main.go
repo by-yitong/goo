@@ -7,6 +7,7 @@ import (
 	"goo/internal/project"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -94,6 +95,20 @@ func run(args []string) int {
 	rest := commandArgs(command, args[1:])
 	if len(rest) == 0 {
 		rest = []string{"."}
+	}
+	if command == "test" {
+		// go test runs vet, and vet chdirs into each package's
+		// directory. The JSON runtime package only exists in the
+		// overlay, so its directory must exist on disk for the
+		// duration of the test; remove it afterwards when we created
+		// it and it is still empty (os.Remove only succeeds then).
+		runtimeDir := filepath.Join(p.Root, "internal", "gooruntime")
+		if _, err := os.Stat(runtimeDir); os.IsNotExist(err) {
+			if err := os.MkdirAll(runtimeDir, 0755); err == nil {
+				defer os.Remove(filepath.Join(p.Root, "internal"))
+				defer os.Remove(runtimeDir)
+			}
+		}
 	}
 	cmd := exec.Command("go", append([]string{command, "-overlay", overlay}, rest...)...)
 	cmd.Dir = dir

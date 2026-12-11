@@ -93,6 +93,25 @@ func TestChinese(t *testing.T){if Helper()!="helper"{t.Fatal("mixed package fail
 	}
 	assertClean(t, dir)
 }
+
+// Json use makes generated code import the virtual runtime package,
+// which only exists in the overlay. goo test must still pass vet
+// (which chdirs into the package directory) without leaving a real
+// internal/gooruntime directory behind.
+func TestCLITestWithJsonLeavesNoRuntimeDir(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "go.mod", "module example.com/jsondemo\n\ngo 1.27\n")
+	put(t, dir, "main.goo", "package main\n\nfunc main() {\n\tdata := {\"name\": \"x\"}\n\tprintln(data[\"name\"].Exists())\n}\n")
+	put(t, dir, "main_test.goo", "package main\n\nimport \"testing\"\n\nfunc TestJson(t *testing.T) {\n\tdata := {\"ok\": true}\n\tif !data[\"ok\"].Exists() {\n\t\tt.Fatal(\"missing\")\n\t}\n}\n")
+	out, err := cli(t, dir, "test", ".")
+	if err != nil || !strings.Contains(out, "ok") {
+		t.Fatalf("test: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "internal")); !os.IsNotExist(err) {
+		t.Fatalf("internal directory left behind: %v", err)
+	}
+	assertClean(t, dir)
+}
 func TestCLIPureGo(t *testing.T) {
 	dir := t.TempDir()
 	put(t, dir, "go.mod", "module example.com/plain\n\ngo 1.27\n")
