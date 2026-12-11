@@ -33,7 +33,7 @@
 | `textDocument/prepareCallHierarchy` | ✅ | |
 | `callHierarchy/incomingCalls` | ✅ | |
 | `callHierarchy/outgoingCalls` | ✅ | |
-| `textDocument/diagnostic` | ✅ | pull 诊断（`interFileDependencies: true`，无 workspace 诊断）；另有 `publishDiagnostics` 推送 |
+| `textDocument/diagnostic` | ✅ | 只走 `publishDiagnostics` 推送、不广告 `diagnosticProvider`（与 gopls 一致；pull+push 并存会让 VS Code 每条诊断显示两遍，2026-12-11 修） |
 
 ## 缺口清单（gopls 有、goo 无）
 
@@ -58,14 +58,14 @@
 | `textDocument/moniker` | `-32601` | gopls 未实现 |
 | `textDocument/linkedEditingRange` | `-32601` | gopls 未实现（改开标签不同步改闭标签） |
 | `textDocument/documentColor` | `-32601` | gopls 未实现（颜色常量无色块预览） |
-| `workspace/diagnostic` | `-32601` | gopls 未实现；goo 的 `diagnosticProvider` 同样 `workspaceDiagnostics: false` |
+| `workspace/diagnostic` | `-32601` | gopls 未实现；goo 同样不实现（诊断只推送） |
 | `textDocument/semanticTokens/full/delta` | `-32601` | gopls 与 goo 都不支持增量 token |
 
 ## 备注（小缺，不单独成项）
 
 - `signatureHelp`：goo 缺 retrigger 字符 `)`；gopls 有。影响：输完右括号后签名提示不自动刷新，需重新触发。
 - `completion`：goo 与 gopls 的 capabilities 均未广告 `resolveProvider`，但双方都有 `completionItem/resolve` 处理函数，行为一致。
-- `textDocument/diagnostic`：gopls v0.24.0 的 `initialize` 不广告 `diagnosticProvider`（默认走 `publishDiagnostics` 推送），但方法本身已分发；goo 两侧都有（pull + push），此处 goo 反而更全。
+- `textDocument/diagnostic`：gopls v0.24.0 的 `initialize` 不广告 `diagnosticProvider`（默认走 `publishDiagnostics` 推送），但方法本身已分发；goo 原先 pull + push 两侧都有，VS Code 把两份都显示、每条诊断出现两遍，2026-12-11 起与 gopls 一致只推送（pull handler 保留但不广告）。
 - `selectionRange`：已实现，已知 `catch` 外层少一级，属实现内的小缺而非方法缺口。
 
 ## 推荐先补的前 3 个（按用户价值排）

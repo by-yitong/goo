@@ -123,9 +123,12 @@ func (s *Server) nativeCapabilities() map[string]any {
 			caps["callHierarchyProvider"] = true
 		case "textDocument/prepareTypeHierarchy":
 			caps["typeHierarchyProvider"] = true
-		case "textDocument/diagnostic":
-			caps["diagnosticProvider"] = map[string]any{"interFileDependencies": true, "workspaceDiagnostics": false}
 		}
+		// textDocument/diagnostic is deliberately not advertised:
+		// diagnostics are pushed via publishDiagnostics, and a client
+		// that also pulls (VS Code) would show every diagnostic twice.
+		// gopls does the same. The pull handler stays registered for
+		// clients that ask anyway.
 	}
 	return caps
 }

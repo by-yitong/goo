@@ -266,3 +266,12 @@ func TestNativeCapabilitiesAdvertiseDocumentSync(t *testing.T) {
 		t.Fatalf("textDocumentSync change kind is %d, want Full(1) or Incremental(2)", change)
 	}
 }
+
+// Diagnostics are pushed via publishDiagnostics; advertising the pull
+// provider as well makes VS Code show every diagnostic twice.
+func TestNativeCapabilitiesNoDiagnosticProvider(t *testing.T) {
+	caps := (&Server{}).nativeCapabilities()
+	if _, ok := caps["diagnosticProvider"]; ok {
+		t.Fatal("nativeCapabilities advertises diagnosticProvider alongside publishDiagnostics push; clients will duplicate diagnostics")
+	}
+}

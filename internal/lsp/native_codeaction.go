@@ -479,6 +479,7 @@ func importCandidates(f *compiler.File, name string) []importCandidate {
 func missingImportActions(f *compiler.File, source, uri string, diags []any) []any {
 	used := usedSelectorNames(source)
 	actions := []any{}
+	seen := map[string]bool{}
 	for _, d := range diags {
 		dm := obj(d)
 		msg := text(dm["message"])
@@ -486,6 +487,10 @@ func missingImportActions(f *compiler.File, source, uri string, diags []any) []a
 			continue
 		}
 		name := strings.TrimSpace(strings.TrimPrefix(msg, "undefined: "))
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
 		if !validIdent(name) || !used[name] {
 			continue
 		}
