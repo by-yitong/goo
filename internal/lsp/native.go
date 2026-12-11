@@ -76,7 +76,7 @@ func (s *Server) nativeCapabilities() map[string]any {
 	for method := range nativeHandlers {
 		switch method {
 		case "textDocument/completion":
-			caps["completionProvider"] = map[string]any{"triggerCharacters": []string{".", "("}}
+			caps["completionProvider"] = map[string]any{"triggerCharacters": []string{".", "(", "`", "\""}}
 		case "textDocument/hover":
 			caps["hoverProvider"] = true
 		case "textDocument/definition":

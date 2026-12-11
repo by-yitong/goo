@@ -38,6 +38,9 @@ func (s *Server) sourceCompletions(uri string, position sourcemap.Position, trig
 	if ictx := s.importPathCompletions(uri, source, end); ictx != nil {
 		return ictx
 	}
+	if tctx := structTagCompletions(source, end); tctx != nil {
+		return tctx
+	}
 	if !completionCode(source, end) {
 		return ctx
 	}
