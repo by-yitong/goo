@@ -36,7 +36,7 @@ func (s *Server) sourceCompletions(uri string, position sourcemap.Position, trig
 	}
 	member := start > 0 && source[start-1] == '.'
 	if triggerChar == "." && !member {
-		s.Log.Printf("completion dot trigger but no dot in source: end=%d start=%d sourceLen=%d", end, start, len(source))
+		s.logMessage("completion dot trigger but no dot in source: end=%d start=%d sourceLen=%d", end, start, len(source))
 	}
 	if member {
 		s.packageMembers(uri, source, start, ctx)
@@ -269,7 +269,7 @@ func (s *Server) packageMembers(uri, source string, start int, ctx *completionCo
 		if f != nil && f.Engine != nil {
 			importedCount = len(f.Engine.Imported)
 		}
-		s.Log.Printf("packageMembers empty: receiver=%q path=%q fileNil=%v infoNil=%v packageNil=%v pkgNil=%v scopeNames=%d importedCount=%d", receiver, path, f == nil, infoNil, packageNil, pkgNil, scopeNames, importedCount)
+		s.logMessage("packageMembers empty: receiver=%q path=%q fileNil=%v infoNil=%v packageNil=%v pkgNil=%v scopeNames=%d importedCount=%d", receiver, path, f == nil, infoNil, packageNil, pkgNil, scopeNames, importedCount)
 	}()
 	dot := start - 1
 	recvStart := identifierStart(source, dot)

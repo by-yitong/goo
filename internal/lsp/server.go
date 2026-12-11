@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"goo/internal/compiler"
 	jsonrt "goo/internal/jsonrt"
 	"goo/internal/project"
@@ -51,6 +52,18 @@ type Server struct {
 
 func New(w io.Writer) *Server {
 	return &Server{Documents: map[string]string{}, Outputs: map[string]*compiler.Output{}, Open: map[string]bool{}, Versions: map[string]int{}, AnalyzedVersions: map[string]int{}, ResolveURIs: map[string]string{}, Client: &Writer{w: w}, Log: log.New(os.Stderr, "goo lsp: ", log.LstdFlags)}
+}
+
+// logMessage sends a line to the client's Output channel via
+// window/logMessage and mirrors it to stderr, so diagnostics are
+// visible even when the server's stderr capture is not where the
+// user is looking.
+func (s *Server) logMessage(format string, args ...any) {
+	message := fmt.Sprintf(format, args...)
+	s.Log.Print(message)
+	if s.Client != nil {
+		s.Client.Write(Message{"jsonrpc": "2.0", "method": "window/logMessage", "params": map[string]any{"type": 3, "message": "goo lsp: " + message}})
+	}
 }
 func URI(name string) string {
 	name = filepath.ToSlash(name)
@@ -190,7 +203,11 @@ func (s *Server) handle(m Message) error {
 		}
 		// The native handlers are the only backend: advertise exactly
 		// what they implement.
-		return s.Client.Write(Message{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"capabilities": s.nativeCapabilities(), "serverInfo": map[string]any{"name": "goo", "version": "native"}}})
+		if err := s.Client.Write(Message{"jsonrpc": "2.0", "id": m["id"], "result": map[string]any{"capabilities": s.nativeCapabilities(), "serverInfo": map[string]any{"name": "goo", "version": "native"}}}); err != nil {
+			return err
+		}
+		s.logMessage("started (diagnostic build)")
+		return nil
 	}
 	if method == "" {
 		// The server never sends requests, so a response has nothing
