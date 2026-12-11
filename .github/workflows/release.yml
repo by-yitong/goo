@@ -46,7 +46,7 @@ jobs:
       - name: Package extension
         working-directory: vscode-goo
         run: |
-          npm install
+          npm install --package-lock=false --registry=https://registry.npmjs.org/
           version=$(node -p "require('./package.json').version")
           npx @vscode/vsce package --target ${{ matrix.target }} --out ../bin/goo-${version}-${{ matrix.target }}.vsix
       - uses: actions/upload-artifact@v4
